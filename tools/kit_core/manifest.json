@@ -30,7 +30,7 @@
    ]
   },
   "core_sync": {
-   "version": "1.2.0",
+   "version": "1.2.1",
    "files": [
     "README.md",
     "core_sync.py",

@@ -453,7 +453,9 @@ def guard(repo, a, stdin=None, out=print):
         found = check_commits(repo, [a.range], words)
     elif a.pre_push:
         found = []
-        for line in (stdin if stdin is not None else sys.stdin):
+        if stdin is None:   # git writes the names as UTF-8, a Windows pipe is read in the code page
+            stdin = sys.stdin.buffer.read().decode("utf-8", "surrogateescape").splitlines()
+        for line in stdin:
             _, local, name, remote = line.split()
             if not ZERO.match(local):
                 found += check_ref(repo, local, name.split("/", 2)[-1], words)

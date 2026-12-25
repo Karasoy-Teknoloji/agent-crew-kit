@@ -315,6 +315,14 @@ class Guard(Case):
         self.assertEqual(push("refs/tags/v3", "v3")[0], 0)
         self.assertEqual(push("refs/heads/fix-1", "HEAD")[0], 0)
 
+    def test_a_branch_name_is_read_as_utf8_on_every_console(self):
+        line = "refs/heads/x %s refs/heads/fix-şirin-işler %s\n" % (self.v1, "0" * 40)
+        Path(self.words).write_text("şirin-işler\n", encoding="utf-8")
+        r = subprocess.run([sys.executable, cs.__file__, "--repo", self.core, "guard", "--pre-push", "origin", "--words", self.words],
+                           input=line.encode("utf-8"), capture_output=True, env=dict(os.environ, PYTHONIOENCODING="cp1254"))
+        self.assertEqual(r.returncode, 1, r.stderr)
+        self.assertIn(b"name of the branch or tag", r.stdout)
+
     def test_old_lines_are_not_judged_again(self):
         self.commit({"docs/old.md": "acme\nx\n"}, "before the guard")
         self.assertEqual(self.staged({"docs/old.md": "acme\ny\n"})[0], 0)
