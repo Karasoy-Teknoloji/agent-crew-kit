@@ -335,7 +335,7 @@ class StatusLineAction(unittest.TestCase):
         for f in ("hidden.py", "hidden_loader.py", "runlog.py"):      # a copy install ships these next to the scripts (install_common FILES)
             shutil.copy(os.path.join(BIN, "..", "..", "..", "tools", f), os.path.join(cls.home, ".claude", "bin", f))
         with open(os.path.join(cls.home, ".claude", "cost", "fx.json"), "w") as f:
-            json.dump({"rate": 50.0}, f)
+            json.dump({"rate": 50.0, "t": time.time()}, f)   # "t" = fetched now: a rate without it counts as stale and is fetched from TCMB
         with open(os.path.join(cls.home, ".claude", "settings.json"), "w") as f:
             f.write("{}")
 
@@ -410,7 +410,7 @@ class SubagentRow(unittest.TestCase):
             f.write(line("z1", model="claude-opus-5-5", inp=1000000))                  # 1M input tokens of Opus 5.5 = $4.00
         task = {"id": "ab12", "agentType": "x", "description": "d", "tokenCount": 223000, "startTime": time.time() * 1000 - 65000}
         with open(os.path.join(_CFG, "cost", "fx.json"), "w") as f:
-            json.dump({"rate": 50.0}, f)
+            json.dump({"rate": 50.0, "t": time.time()}, f)   # "t" = fetched now: a rate without it counts as stale and is fetched from TCMB
         if os.path.exists(CR.RATIO):
             os.remove(CR.RATIO)
         self.assertRegex(self.rows([task], main)["ab12"], r"223k · ₺200( ·|$)")                     # $4 x 50

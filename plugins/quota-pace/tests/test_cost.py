@@ -90,6 +90,8 @@ class Cfg:
         os.makedirs(os.path.join(self.dir, "cost"))
         with open(os.path.join(self.dir, "cost", "prices.json"), "w") as f:
             json.dump(PRICES, f)
+        with open(os.path.join(self.dir, "cost", "fx.json"), "w") as f:
+            json.dump({"tried": time.time()}, f)   # no rate, tried just now: amounts stay in dollars and no test reaches TCMB
 
     def transcript(self, project, session, lines, sub=None):
         base = os.path.join(self.dir, "projects", project)
