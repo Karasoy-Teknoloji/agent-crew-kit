@@ -11,7 +11,7 @@ import os
 import unittest
 
 ROOT = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".."))
-HELPERS = {os.path.join("tools", "hidden.py"), os.path.join("tools", "hidden_loader.py")}   # hidden_loader: the plain-subprocess stand-in when hidden.py is missing
+HELPERS = {os.path.join("tools", "hidden.py"), os.path.join("tools", "hidden_loader.py"), os.path.join("tools", "kit_core", "hidden.py")}   # hidden_loader: the plain-subprocess stand-in when hidden.py is missing; kit_core: the same helper for the core modules (test_hidden.py compares them)
 SKIP_DIRS = {".git", "node_modules", "__pycache__", "venv", ".venv"}
 SUBPROCESS_BANNED = {"run", "Popen", "call", "check_output", "check_call", "getoutput", "getstatusoutput"}
 OS_BANNED = {"system", "popen", "startfile", "spawnl", "spawnle", "spawnlp", "spawnlpe", "spawnv", "spawnve", "spawnvp", "spawnvpe"}
