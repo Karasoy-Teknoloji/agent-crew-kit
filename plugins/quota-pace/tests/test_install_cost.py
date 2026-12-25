@@ -827,7 +827,7 @@ class CrewAgentsMerge(unittest.TestCase):
         self.assertEqual(len(entry), 1)
         self.assertTrue(entry[0]["source"].startswith("./"))     # relative path: Claude Code loads it in place from the clone
         self.assertTrue(os.path.isdir(os.path.join(kok, entry[0]["source"], "output-styles")))
-        self.assertFalse(os.path.exists(os.path.join(kok, entry[0]["source"], "agents")))   # agents are linked, not plugin-loaded (#34)
+        self.assertFalse(os.path.exists(os.path.join(kok, entry[0]["source"], "agents")))   # agents are linked, not plugin-loaded
         self.assertFalse([p for p in sunday["plugins"] if p["name"] + "@" + k.MARKETPLACE in k.OLD_PLUGINS])
 
 

@@ -2,9 +2,7 @@ name: statusline-platforms
 
 # Manual only (org rule: no push triggers). Not a required check: it proves that the quota-pace status line installs and renders
 # the same segments on Linux, macOS and Windows.
-# Runners (karasoy-infra ops#101, org decision 2026-11-10: GitHub-hosted runners and paid GitHub features are never used, public repos included):
-# Linux runs on the ci-kapi-linux pool (repo variable RUNNER_KAPI_LINUX), Windows on ci-win-2 (runner group ci-win-ikinci; the group admits only the workflow
-# paths listed in karasoy-infra ci-linux/github-org.conf). macOS targets the self-hosted macOS runner `ci-macos` (karasoy-infra ci-macos/, ops#129);
+# It runs on self-hosted runners only: set the labels in `runs-on` (Linux: repo variable) to your own. The macOS job is optional:
 # it starts only with macos=true, and that dispatch waits in the queue while no such runner is online. Fork PRs need an owner's approval for every
 # external contributor (this workflow has no PR trigger anyway); read-only token, no secrets.
 on:
@@ -43,7 +41,7 @@ jobs:
         with:
           python-version: "3.12"
 
-      # ci-win-2 runs as a service account without admin: setup-python's Windows installer needs HKLM (Remove-Item registry error), so the
+      # the Windows runner runs as a service account without admin: setup-python's Windows installer needs HKLM (Remove-Item registry error), so the
       # same CPython 3.12 comes from the nuget.org `python` package (a plain zip: download + extract, no installer, no registry) and goes on PATH for this job.
       - name: Python 3.12 from NuGet (Windows self-hosted)
         if: runner.os == 'Windows'
