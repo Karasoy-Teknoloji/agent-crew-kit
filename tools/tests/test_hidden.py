@@ -41,9 +41,16 @@ class Hidden(unittest.TestCase):
         r = hidden.run([sys.executable, "-c", "print('ok')"], capture_output=True, text=True, timeout=60)
         self.assertEqual((r.returncode, r.stdout.strip()), (0, "ok"))
 
+    def test_the_helper_of_the_core_modules_is_the_same_code(self):
+        """tools/hidden.py ships alone with a --copy install, tools/kit_core is copied as a folder into other repos: neither can import the other."""
+        import ast
+        tools = Path(__file__).resolve().parents[1]
+        one, two = (ast.parse((tools / p).read_text(encoding="utf-8")).body[1:] for p in ("hidden.py", "kit_core/hidden.py"))
+        self.assertEqual([ast.dump(x) for x in one], [ast.dump(x) for x in two])
+
     def test_no_other_script_hardcodes_the_flag_or_builds_its_own_task_action(self):
         root = Path(__file__).resolve().parents[2]
-        skip = {Path(__file__).resolve(), (root / "tools" / "hidden.py").resolve(), (root / "tools" / "hidden_loader.py").resolve(), (root / "tools" / "hidden.ps1").resolve()}
+        skip = {Path(__file__).resolve(), (root / "tools" / "hidden.py").resolve(), (root / "tools" / "kit_core" / "hidden.py").resolve(), (root / "tools" / "hidden_loader.py").resolve(), (root / "tools" / "hidden.ps1").resolve()}
         bad = []
         for pat in ("tools/**/*.py", "plugins/**/*.py", "tools/**/*.ps1", "plugins/**/*.ps1"):
             for p in root.glob(pat):

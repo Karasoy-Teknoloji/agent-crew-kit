@@ -1,0 +1,45 @@
+{
+ "modules": {
+  "hidden": {
+   "version": "1.0.0",
+   "files": [
+    "__init__.py",
+    "hidden.py",
+    "tests/test_core_hidden.py"
+   ],
+   "needs": []
+  },
+  "ci_wait": {
+   "version": "1.0.0",
+   "files": [
+    "ci_wait.py",
+    "tests/test_core_ci_wait.py"
+   ],
+   "needs": [
+    "hidden"
+   ]
+  },
+  "upstream_check": {
+   "version": "1.3.1",
+   "files": [
+    "upstream_check.py",
+    "tests/test_core_upstream_check.py"
+   ],
+   "needs": [
+    "hidden"
+   ]
+  },
+  "core_sync": {
+   "version": "1.2.1",
+   "files": [
+    "README.md",
+    "core_sync.py",
+    "tests/test_core_sync.py"
+   ],
+   "needs": [
+    "hidden",
+    "upstream_check"
+   ]
+  }
+ }
+}

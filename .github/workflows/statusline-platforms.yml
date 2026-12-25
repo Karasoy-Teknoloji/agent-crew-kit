@@ -114,6 +114,11 @@ jobs:
         shell: bash
         run: python -I -m unittest discover -s plugins/quota-pace/tests
 
+      - name: Core modules (tools/kit_core; throwaway git repos, no network)
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: python -I -m unittest discover -s tools/kit_core/tests
+
       - name: Install into a scratch HOME and render both lines from the masked sample
         shell: bash
         run: python plugins/quota-pace/tests/platform_render.py --scratch "$RUNNER_TEMP/scratch-home"
