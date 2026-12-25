@@ -42,7 +42,7 @@ class TurAna(unittest.TestCase):
         for f in ("hidden.py", "hidden_loader.py", "runlog.py"):      # a copy install ships these next to the scripts (install_common FILES)
             shutil.copy(os.path.join(BIN, "..", "..", "..", "tools", f), os.path.join(c, "bin", f))
         with open(os.path.join(c, "cost", "fx.json"), "w") as f:
-            json.dump({"rate": 50.0}, f)
+            json.dump({"rate": 50.0, "t": 4102444800}, f)
         with open(os.path.join(c, "cost", "ratio.json"), "w") as f:
             json.dump({"t": 4102444800, "coefficient": 0.1}, f)          # far future "t": always fresh
         self.tr = os.path.join(c, "sess.jsonl")
