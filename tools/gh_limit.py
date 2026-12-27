@@ -127,6 +127,16 @@ def api_parse(args):
     return r
 
 
+def reads_stdin(args):
+    """True when gh reads its input from stdin in this call: `-` / `@-`, or a command that does so on its own. Only then is stdin
+    buffered for the retries: gh does not touch it in any other call, and reading an open pipe nobody closes would hang."""
+    if any(a == "-" or a.endswith("@-") for a in args):
+        return True
+    if args[:2] in (["secret", "set"], ["variable", "set"]):    # the value, unless a flag gives it (gh accepts an empty one)
+        return not any(a.startswith(("-b", "--body", "-f", "--env-file")) for a in args[2:])
+    return args[:2] == ["workflow", "run"] and "--json" in args
+
+
 def classify(args):
     """(class, endpoint label, api-parse or None). Classes: transition, watch, write, search, code_search, graphql, read."""
     pos = [a for a in args if not a.startswith("-")]
@@ -510,7 +520,7 @@ def run_cmd(args):
         return rc
 
     stdin_data = None
-    if not sys.stdin.isatty() and any(a == "-" or a.endswith("@-") for a in args):
+    if not sys.stdin.isatty() and reads_stdin(args):
         stdin_data = sys.stdin.buffer.read()   # buffered once so a retry can send it again
     ek, ai = [], (args.index("api") if p is not None else 0)
     inject = p is not None and not any(p.get(k) for k in ("include", "paginate", "silent", "verbose"))

@@ -24,6 +24,8 @@ FAKE_GH = textwrap.dedent(r'''
     n = int(open(n_yol).read()) + 1 if os.path.exists(n_yol) else 1
     open(n_yol, "w").write(str(n))
     open(os.path.join(d, "argv%d" % n), "w").write(json.dumps(sys.argv[1:]))
+    if sys.argv[1:3] in (["secret", "set"], ["variable", "set"]) and "--body" not in sys.argv:   # the real gh reads the value from stdin here
+        open(os.path.join(d, "input%d" % n), "wb").write(sys.stdin.buffer.read())
     mod = os.environ.get("FAKE_MOD", "")
     inc = "--include" in sys.argv
     if mod == "secondary" and n == 1:
@@ -177,6 +179,26 @@ class FakeGhTest(unittest.TestCase):
     def test_stdin_buffered(self):
         r = self.gh("api", "graphql", "--input", "-", input_=b"{}")
         self.assertEqual(r.stdout, b"body-{}\n")
+
+    def test_a_retried_secret_or_variable_gets_the_piped_value_again(self):
+        # gh's own commands show no Retry-After, so the wait is 60 s: the tool runs in a child whose time.sleep does nothing
+        code = "import sys, time; sys.path.insert(0, %r); time.sleep = lambda s: None; import gh_limit; sys.exit(gh_limit.main(sys.argv[1:]))" % str(TOOL.parent)
+        for group in ("secret", "variable"):
+            with self.subTest(group=group):
+                for f in (self.tmp / "s").iterdir():
+                    f.unlink()
+                r = subprocess.run([sys.executable, "-I", "-c", code, group, "set", "NAME", "--repo", "o/r"], input=b"value-1", capture_output=True,
+                                   env=dict(self.env, FAKE_MOD="secondary"), timeout=60)
+                self.assertEqual(r.returncode, 0, r.stderr)
+                self.assertEqual([(self.tmp / "s" / ("input%d" % i)).read_bytes() for i in (1, 2)], [b"value-1", b"value-1"])
+
+    def test_stdin_is_read_only_when_gh_itself_reads_it(self):
+        for args in (["secret", "set", "NAME"], ["variable", "set", "NAME", "--repo", "o/r"], ["workflow", "run", "x.yml", "--json"],
+                     ["api", "graphql", "--input", "-"], ["api", "repos/o/r/issues", "-F", "body=@-"]):
+            self.assertTrue(g.reads_stdin(args), args)
+        for args in (["secret", "set", "NAME", "--body", "x"], ["variable", "set", "NAME", "-bx"], ["secret", "set", "-f", ".env"],
+                     ["secret", "delete", "NAME"], ["issue", "comment", "5", "--body", "x"], ["run", "list"]):
+            self.assertFalse(g.reads_stdin(args), args)      # an open pipe nobody closes would hang the call
 
     def test_inner_ice_call_direct_passes(self):
         r = subprocess.run([sys.executable, "-I", str(TOOL), "run", "list"], env=dict(self.env, GH_LIMIT_ACTIVE="1"),
