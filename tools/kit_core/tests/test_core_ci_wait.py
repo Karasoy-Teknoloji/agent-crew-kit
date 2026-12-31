@@ -413,6 +413,19 @@ class Sweep(unittest.TestCase):
         self.assertEqual([(l.split()[0], l.split()[3]) for l in out],           # every finding is still listed: the output did not change
                          [("STUCK", "1"), ("NO-RUNNER", "4"), ("NO-RUNNER", "5"), ("NO-RUNNER", "6")])
 
+    def test_a_finding_the_hook_turns_into_wait_is_not_listed_and_its_run_is_not_idle(self):
+        """A layer that can read the runners says "all busy": the job starts by itself, so it is no news and its run is a live one."""
+        hooks = []
+
+        def new_annotate():
+            hooks.append(1)
+            return lambda repo, f: dict(f, kind="WAIT", note="all busy") if f["run"] == 1 else f
+        runs = {i: run(i, "queued", age=1000, touched=True) for i in (1, 2)}
+        ids, out = set(), []
+        code = kb.sweep([R], fetch=Fake(runs=runs, jobs={i: [job(i * 10, "queued", None, age=900)] for i in (1, 2)}), now=lambda: NOW,
+                        out=out.append, stuck_out=ids, new_annotate=new_annotate)
+        self.assertEqual(([l.split()[:4] for l in out], ids, code, len(hooks)), ([["NO-RUNNER", R, "run", "2"]], {"2"}, 1, 1))
+
     def test_stuck_out_is_empty_for_a_healthy_repo_and_the_listing_does_not_depend_on_it(self):
         self.assertEqual(self.sweep_ids(Fake())[:3], (set(), [], 0))
         runs = {1: run(1, age=7000)}

@@ -10,7 +10,7 @@
    "needs": []
   },
   "ci_wait": {
-   "version": "1.0.0",
+   "version": "1.1.0",
    "files": [
     "ci_wait.py",
     "tests/test_core_ci_wait.py"

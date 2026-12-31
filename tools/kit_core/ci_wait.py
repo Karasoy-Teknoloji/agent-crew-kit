@@ -61,7 +61,7 @@ a line.
 A core module (tools/kit_core): each side has a thin layer over it that passes its own names and settings. What a layer can pass:
   run       how `gh` is started (default kit_core.hidden.run)
   state     the object that carries `last_error` (default this module); a layer passes its own module, so `layer.last_error` works
-  annotate  see inspect(); wait() takes `new_annotate`, called once per poll round, so a hook can share its reads inside a round
+  annotate  see inspect(); wait() and sweep() take `new_annotate`, called once per poll round / sweep, so a hook can share its reads inside it
 """
 import json
 import os
@@ -273,7 +273,8 @@ def inspect(repo, run, fetch, now, stuck_after=STUCK_AFTER, norunner_after=NORUN
     (a healthy run gets its job within seconds). The decisions are stuck_findings() / job_stuck(). `behind` (a dict, optional) gets
     {str(run id): "run <id> (<branch>)"} for a run that waits behind a live holder, and loses the entry otherwise. `idle_out` (a set,
     optional) gets the run's id (str) when it has a finding and run_is_idle says it is not running. `annotate(repo, finding)` (optional)
-    returns the finding to print: the same one, one with a `note`, or kind "WAIT" with a `note` (the job will start by itself)."""
+    returns the finding to print: the same one, one with a `note`, or kind "WAIT" with a `note` (the job will start by itself; a run with
+    only such findings is not idle)."""
     status, created = run.get("status"), ts(run.get("created_at"))
     if behind is not None:
         behind.pop(str(run.get("id")), None)
@@ -289,17 +290,17 @@ def inspect(repo, run, fetch, now, stuck_after=STUCK_AFTER, norunner_after=NORUN
             behind[str(run.get("id"))] = f"run {holder['id']} ({holder.get('head_branch') or '?'})"
         return holder
     found = stuck_findings(repo, run, jobs, now, stuck_after, norunner_after, group_wait)
-    if found and idle_out is not None and found[0]["idle"]:
-        idle_out.add(str(run.get("id")))
     if found is None:
         return None
     if annotate is not None:
         found = [annotate(repo, f) for f in found]
+    if idle_out is not None and found and found[0]["idle"] and any(f["kind"] != "WAIT" for f in found):
+        idle_out.add(str(run.get("id")))
     return [(f["kind"], f["key"], finding_text(f)) for f in found]
 
 
 def sweep(repos, fetch=api, now=time.time, stuck_after=STUCK_AFTER, norunner_after=NORUNNER_AFTER, out=lambda s: print(s, flush=True), stuck_out=None,
-          actor_out=None, deadline=None, judged_out=None, dead_days=DEAD_DAYS, state=None):
+          actor_out=None, deadline=None, judged_out=None, dead_days=DEAD_DAYS, state=None, new_annotate=None):
     """Read-only list of the stuck runs and runner-less jobs of `repos` (queued, pending and in-progress runs). Exit code 0 / 1 / 3 (see the
     module doc). Never cancels or dispatches anything. A dead STUCK run (dead_stuck) is not listed. `stuck_out` (a set, optional) gets the id
     (str) of every run that is not running (run_is_idle), a dead one too, so an ownerless-work check does not count it as a live run of its
@@ -308,8 +309,10 @@ def sweep(repos, fetch=api, now=time.time, stuck_after=STUCK_AFTER, norunner_aft
     the runs of the person from the runs of others; it never changes what is listed. `deadline` (by the clock `now`, optional): once it has
     passed the sweep stops and one ERROR line says what it did not read; a sweep with a deadline reads the newest runs of a repo first,
     because those are the ones a current item waits on. `judged_out` (a set, optional) gets the id (str) of every run it judged, so the
-    caller can judge the others that matter to it."""
+    caller can judge the others that matter to it. `new_annotate()` (optional) returns the `annotate` hook of this sweep; a finding it turns
+    into WAIT is not listed."""
     state = state or _SELF
+    annotate = new_annotate() if new_annotate else None
     listed = unreadable = False
     t = now()
     tips = {}
@@ -333,7 +336,7 @@ def sweep(repos, fetch=api, now=time.time, stuck_after=STUCK_AFTER, norunner_aft
                 rest = f" and {len(repos) - i - 1} repo(s) ({', '.join(repos[i + 1:])})" if repos[i + 1:] else ""
                 out(f"ERROR stuck-run scan: time budget used, {len(runs) - j} older run(s) of {repo}{rest} not read")
                 return 3
-            found = inspect(repo, r, fetch, t, stuck_after, norunner_after, idle_out=stuck_out)
+            found = inspect(repo, r, fetch, t, stuck_after, norunner_after, idle_out=stuck_out, annotate=annotate)
             if found is None:
                 out(f"ERROR {repo} run {r.get('id')}: jobs not read ({state.last_error or 'unknown'})")
                 unreadable = True
@@ -341,7 +344,7 @@ def sweep(repos, fetch=api, now=time.time, stuck_after=STUCK_AFTER, norunner_aft
             if judged_out is not None:
                 judged_out.add(str(r.get("id")))
             for kind, _key, text in found:
-                if kind == "STUCK" and dead_stuck(repo, r, fetch, t, tips, dead_days):
+                if kind == "WAIT" or (kind == "STUCK" and dead_stuck(repo, r, fetch, t, tips, dead_days)):
                     continue
                 out(text)
                 if actor_out is not None:
