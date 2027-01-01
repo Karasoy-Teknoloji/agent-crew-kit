@@ -85,6 +85,14 @@
     "tests/test_core_pace_math.py"
    ],
    "needs": []
+  },
+  "quota_lines": {
+   "version": "1.0.0",
+   "files": [
+    "quota_lines.py",
+    "tests/test_core_quota_lines.py"
+   ],
+   "needs": []
   }
  }
 }
