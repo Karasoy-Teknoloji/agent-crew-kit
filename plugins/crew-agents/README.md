@@ -31,7 +31,7 @@ The coordinator picks the starting rung by difficulty and risk (hard, production
 | `Explore` | Haiku, default effort | Read, Grep, Glob, Bash (read-only) | broad read-only code search; keeps the built-in name so it replaces the built-in `Explore` |
 | `research-sm` | Sonnet, medium | all but Write/Edit (read-only) | discovery and research: tracing a flow, reading log/DB/panel state, docs |
 | `reviewer-oh` | Opus, high | all but Write/Edit (read-only) | the independent review of a high-risk diff before merge or release (WORKING-RULES.md) |
-| `verifier-hm` | Haiku, medium | all but Write/Edit | build/test verification through the VM runner, pass/fail only |
+| `verifier-hm` | Haiku, medium | all but Write/Edit | build/test verification on the CI runners (UI tests: lab VMs), pass/fail only |
 | `operations-sm` | Sonnet, medium | all | ops and diagnostics (Vault, VPN/SSH, logs); stops at lasting or risky steps |
 | `release-ops-oh` | Opus, high | all | approved prod/customer operations: CI release dispatch, license API version assignment, server updates, Vault writes |
 | `security-oh` | Opus, high | all | security review and hardening of our own systems; fixes only after approval |
@@ -73,7 +73,7 @@ Plugin: the same install enables this plugin straight from the claude-shared clo
 
 ## Output style (proactive-concise)
 
-`output-styles/proactive-concise.md` is the team output style: the built-in Proactive (act on routine work without asking) and Concise (lead with the result, 1-3 lines for simple answers) styles in one, with `keep-coding-instructions: true`. Contact with people, production or irreversible steps and money still need explicit approval. It points to `rules/AUTONOMY.md` as the source of truth instead of copying it. The plugin ships it from the `output-styles/` default folder, so the existing install needs no change; it appears in `/output-style` as `crew-agents:proactive-concise`. Select it with `/output-style crew-agents:proactive-concise` or set `"outputStyle": "crew-agents:proactive-concise"` in `~/.claude/settings.json` (user level, all projects). Only styles from the `directory` marketplace clone are used, nothing is copied to `~/.claude/output-styles`.
+`output-styles/proactive-concise.md` is the team output style: the built-in Proactive (act on routine work without asking) and Concise (lead with the result, 1-3 lines for simple answers) styles in one, with `keep-coding-instructions: true`. Contact with people, production or irreversible steps and money still need explicit approval, except a prerelease that `rules/WORKING-RULES.md` allows. It points to `rules/AUTONOMY.md` as the source of truth instead of copying it. The plugin ships it from the `output-styles/` default folder, so the existing install needs no change; it appears in `/output-style` as `crew-agents:proactive-concise`. Select it with `/output-style crew-agents:proactive-concise` or set `"outputStyle": "crew-agents:proactive-concise"` in `~/.claude/settings.json` (user level, all projects). Only styles from the `directory` marketplace clone are used, nothing is copied to `~/.claude/output-styles`.
 
 ## tools/agent-handover.ps1
 

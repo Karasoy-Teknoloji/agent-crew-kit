@@ -117,6 +117,11 @@ jobs:
         shell: bash
         run: python -I -m unittest discover -s tools/kit_core/tests
 
+      - name: Rule files (rules/*.md are what tools/rule_build.py writes)
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: python -I -m unittest discover -s tools/tests -p test_rule_files.py
+
       - name: Install into a scratch HOME and render both lines from the masked sample
         shell: bash
         run: python plugins/quota-pace/tests/platform_render.py --scratch "$RUNNER_TEMP/scratch-home"

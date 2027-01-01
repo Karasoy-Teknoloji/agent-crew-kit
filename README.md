@@ -14,7 +14,9 @@ The kit started in a Turkish-speaking team and was converted to English for ever
 |---|---|
 | `agents/` | The agent set, named `<role>-<model><effort>` (model h/s/o/f = Haiku/Sonnet/Opus/Fable, effort m/h/xh/max): the escalation ladder `quick-task-hm` → `developer-sm` → `hard-task-sh` → `senior-developer-oh` → `principal-engineer-omax`, plus `deep-analysis-fh` (a different model family for a second opinion) and role agents `research-sm`, `reviewer-oh`, `verifier-hm`, `operations-sm`, `release-ops-oh`, `security-oh`, `panel-reader-sm`, `browser-task-hm`, `long-task-fxh`, `explore`. Ladder table: [`plugins/crew-agents/README.md`](plugins/crew-agents/README.md). |
 | `rules/WORKING-RULES.md` | Team working rules for agents: single code path, reuse before adding, rollback-safe releases, evidence before claims, no lost work, GitHub API budget, hand-overs. |
-| `rules/AUTONOMY.md` | Claude decides instead of asking, delegates to background agents, watches them, and adds no restrictions you did not ask for. |
+| `rules/AUTONOMY.md` | Claude decides instead of asking, delegates, watches its agents, and adds no restrictions you did not ask for. |
+| `rules/SCREEN.md` | What a person who supervises many jobs sees: markers for "you must act", one question once, the `%%` work table, a quiet screen. |
+| `rules/team.json`, `tools/rule_build.py` | The team's own part of the three rule files, and the command that writes them. See "Rules" below. |
 | `plugins/quota-pace/` | Quota pace: weekly forecast aimed N hours (default 5) before the reset, PLENTY/NORMAL/TIGHT mode, status line for Linux, macOS and Windows, local cost statistics, opt-in team usage ranking, opt-in "last window" runs. Docs: [`INSTALL.md`](plugins/quota-pace/INSTALL.md), [`COST.md`](plugins/quota-pace/COST.md). |
 | `plugins/crew-agents/` | Tools of the agent set: subagent status line, a hook that names every spawned subagent, a hand-over script, the `proactive-concise` output style. |
 | `tools/vault_cli.py` | Use Vault secrets without seeing them (`run`, `check`, `fields`), find the right credential first (`find`: path, field-name and description search, never values). See [`docs/vault_cli.md`](docs/vault_cli.md). |
@@ -57,9 +59,23 @@ Plugins cannot carry `CLAUDE.md` rules, so import the rule files from your own `
 ```
 @~/source/repos/agent-crew-kit/rules/WORKING-RULES.md
 @~/source/repos/agent-crew-kit/rules/AUTONOMY.md
+@~/source/repos/agent-crew-kit/rules/SCREEN.md
 ```
 
-Adapt the placeholders (`<org>`, `<team>`, `<product>`, the status channel) to your team.
+The three files are generated, so an edit made in them is overwritten. Their general sentences are the templates in `tools/kit_core/rule_text/`; everything that belongs to a team is in `rules/team.json`, with one part per file:
+
+| Key | What it holds |
+|---|---|
+| `values` | the words for the slots of the templates: `<team>`, `<time zone>`, the status channel, the secret tool, ... |
+| `lines` | per line id: `ref`, your record of the decision, and `more`, a pointer to further text |
+| `add` | your own lines, each `after` the id of another line |
+| `replace`, `leave_out` | your wording instead of a template line; a template line you do not want, with the reason |
+
+The id of a line is the comment at its end in the template. To change your part:
+
+1. Edit `rules/team.json`.
+2. Run `python3 tools/rule_build.py`. It writes the three files and prints every line it drops; data that does not fit the templates is an error that names the id.
+3. Commit `rules/team.json` and the files together. `python3 tools/rule_build.py --check` writes nothing and exits 1 when a file is not what its sources give; `tools/tests/test_rule_files.py` runs the same check.
 
 ### Your own version
 
@@ -67,7 +83,7 @@ Adapt the placeholders (`<org>`, `<team>`, `<product>`, the status channel) to y
 git -C ~/source/repos/agent-crew-kit checkout -b personal/<name>
 ```
 
-Edit the rule files on that branch and commit. Changes on `main` reach you only when you merge them; the session-start hook fast-forwards a `personal/*` branch that has no commits of its own and tells you when it is behind.
+Change `rules/team.json` on that branch, run `python3 tools/rule_build.py` and commit. When a merge from `main` conflicts in a generated file, solve `rules/team.json` and run the command again. Changes on `main` reach you only when you merge them; the session-start hook fast-forwards a `personal/*` branch that has no commits of its own and tells you when it is behind.
 
 ### Change warnings
 

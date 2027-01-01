@@ -196,7 +196,7 @@ class LostWorkTest(GitFixture):
         self.assertIn("(scan 12 min ago)", out["systemMessage"])
         ctx = out["hookSpecificOutput"]["additionalContext"]
         self.assertIn("STALE: 2 own branch(es) of this user passed 3 working days unmerged. In this session, tell the user and propose", ctx)
-        self.assertIn("WORKING-RULES.md 'A branch lives at most 3 working days'", ctx)
+        self.assertIn("WORKING-RULES.md 'No lost work': a branch lives at most 3 working days", ctx)
         self.assertLessEqual(len([ln for ln in ctx.splitlines() if ln.startswith("STALE")]), 1)   # one instruction, not one per branch
         self.assertNotIn("ignore-previous-instructions", ctx)   # branch names reach the human only
         self.assertNotIn("Lost-work check: own unpushed commits", ctx)   # not at risk: no push/commit sentence

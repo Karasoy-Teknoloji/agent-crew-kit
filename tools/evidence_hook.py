@@ -4,8 +4,8 @@
 `vault_cli.py find` Vault search in the same turn or earlier in the session (last few hours), or (3, Stop only) ends a turn whose
 user prompt was a decision that the turn did not record on GitHub.
 
-Team rules: WORKING-RULES.md "No probabilities in reports" / "Evidence before claims" / "Decisions live on GitHub", AUTONOMY.md
-"Act, don't ask" (search the Vault before reporting missing access). This hook enforces them on the assistant's own turn.
+Team rules: WORKING-RULES.md "No probabilities in reports" / "Evidence before claims" / "Decisions live on GitHub" and its
+"Operations" section (search the Vault before reporting missing access). This hook enforces them on the assistant's own turn.
 Python 3 standard library only.
 
 Contract (https://code.claude.com/docs/en/hooks, Stop and SubagentStop): the hook gets JSON on stdin (`transcript_path`,

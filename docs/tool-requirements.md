@@ -33,7 +33,7 @@ It is written only when no real `python3` is on PATH (the Store stub and our own
 | `python3` | required | `plugins/quota-pace/install.sh:63`, `plugins/quota-pace/statusline.sh:54`, `plugins/crew-agents/tests/test_agents.py:3` | shim (above); real: `Python.Python.3.13` | `python3` |
 | `git` | required | `plugins/quota-pace/bin/cost_share.py:111`, every agent | `Git.Git` | `git` |
 | `gh` | required | `tools/gh_board.py:42`, `plugins/quota-pace/bin/last_window.py:304`, shim `tools/gh_limit.py` | `GitHub.cli` | `gh` |
-| `ssh` | required | agent need: remote hosts and lab/build VMs, git over ssh | built in (Windows OpenSSH, Git for Windows); `Microsoft.OpenSSH.Beta` | `openssh-client` |
+| `ssh` | required | agent need: remote hosts and lab VMs, git over ssh | built in (Windows OpenSSH, Git for Windows); `Microsoft.OpenSSH.Beta` | `openssh-client` |
 | `jq` | required | `plugins/quota-pace/install.sh:74` (refuses to install the status line without it), `plugins/quota-pace/statusline.sh:12`, sh scripts and tests | `jqlang.jq` | `jq` |
 | `curl` | required | `docs/vault_cli.md:44`, `tools/vault_cli.py:5` | built in (Windows 11, Git for Windows); `cURL.cURL` | `curl` |
 | `node` / `npx` | recommended | `docs/browser-mcp.md:17` (Playwright and DevTools MCP servers) | `OpenJS.NodeJS.LTS` | `nodejs npm` |
@@ -43,7 +43,7 @@ It is written only when no real `python3` is on PATH (the Store stub and our own
 | `shellcheck` | recommended | sh script reviews, `actionlint` calls it for `run:` steps | `koalaman.shellcheck` | `shellcheck` |
 | `actionlint` | recommended | agent need: `.github/workflows/*.yml` reviews | `rhysd.actionlint` | `actionlint` (Debian 13 / Ubuntu 24.10 or newer; otherwise the release binary of github.com/rhysd/actionlint) |
 | `openssl` | optional | agent need: certificate and key checks | built in with Git for Windows (`usr/bin`); `ShiningLight.OpenSSL.Light` | `openssl` |
-| `dig` / `nslookup` | optional | `rules/WORKING-RULES.md:70`, `agents/operations-sm.md:14` (live DNS evidence for usage claims) | `nslookup` is built in; `dig`: `ISC.Bind` (manual) | `dnsutils` |
+| `dig` / `nslookup` | optional | `rules/WORKING-RULES.md` (Operations), `agents/operations-sm.md:14` (live DNS evidence for usage claims) | `nslookup` is built in; `dig`: `ISC.Bind` (manual) | `dnsutils` |
 | `rsync` | optional | agent need: file sync with Linux hosts | no package; use `scp` / `robocopy` | `rsync` |
 | `docker` | optional | agent need: lab services and containers | `Docker.DockerDesktop` (manual) | `docker.io` (manual) |
 | `govc` | optional | agent need: vSphere / vCenter lab VM work | no package: release of github.com/vmware/govmomi on PATH | same |
@@ -55,7 +55,7 @@ macOS uses `brew install <name>` for the same tools (`poppler`, `jq`, `shellchec
 - **tesseract on Windows**: the installer needs administrator rights and cannot be installed per user (winget has no user scope; run non-elevated it ends with `0x800704c7`, "cancelled by the user"). Run `install.ps1 -Tools` once from an elevated PowerShell. The installer ships English and OSD data only: the check then downloads `tur.traineddata` (tessdata_fast) into the install's `tessdata` folder, or, when that is not writable, into `~/.local/share/tessdata` (with `eng`/`osd` copied) and sets the user variable `TESSDATA_PREFIX`. On Linux the `tesseract-ocr-tur` package carries it. `tesseract --list-langs` must list `turn`.
 - **poppler** is a portable winget package; its directory is added to PATH by winget. Open a new terminal (or restart Claude Code) before expecting `pdftoppm` there.
 - **actionlint** runs without `shellcheck`, but then skips the shell checks of `run:` steps; install both.
-- **Lab / build VMs** are not completed with this check: they are shared and identical and change only through the team's provisioning script or lab installer. Build toolchains (for example the Visual Studio MSBuild that WebForms builds need) are such lab-VM items, never installed onto a workstation.
+- **CI runners and lab VMs** are not completed with this check: they are shared and change only through the team's provisioning script or lab installer. Build toolchains (for example the Visual Studio MSBuild that WebForms builds need) belong on the CI runners, never on a workstation.
 
 ## Adding a tool
 

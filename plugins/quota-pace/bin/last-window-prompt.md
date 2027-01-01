@@ -37,7 +37,7 @@ Journal file: `{{JOURNAL}}` (Markdown, append only, written by you and by the wr
 ## Rules that always apply
 
 Read `~/.claude/agent-common-rules.md` (if it exists) and the claude-shared `rules/WORKING-RULES.md` once at the start. Everything there applies. In particular:
-- Builds and tests run on the lab/build VMs (see the rules), never on this workstation. Merge to `dev` only with tests green, then run the live end-to-end check the rules ask for.
+- Builds and tests run on the CI runners, UI tests on the lab VMs, never on this workstation. Merge to `dev` only with tests green, then run the live end-to-end check the rules ask for.
 - Starting an issue: assign it to {{LOGIN}} (REST `POST /repos/{o}/{r}/issues/{n}/assignees`), move its card to "In Progress" (`python3 {{TOOLS}}/gh_board.py set --status "In Progress" URL`), post the "started" line. Finished: card to "👀 In review" (plus the shared test-queue board if the team keeps one), the end-user test scenario comment, commit references the issue, "done (awaiting test)" in the thread.
 - Slack: ONE status line per item in `{{CHANNEL}}` (id {{CHANNEL_ID}}) through the Slack connector (`mcp__plugin_slack_slack__*`; load them with ToolSearch if they are deferred), in the team format `<person> · <repo> · <area/path> · <issue url> · started|done|handed-over`, where `<person>` is {{PERSON}}. Exactly two moments, nothing in between:
   1. When you take an item: post the `started` line (`slack_send_message`, channel {{CHANNEL_ID}}). This message is the item's thread parent.
@@ -77,7 +77,7 @@ Signals found by the wrapper just now (verify before acting):
 - purchases or anything that costs money outside this quota;
 - Vault, permission, firewall or network changes;
 - product-behaviour decisions (if the issue leaves the behaviour open, SKIP it);
-- changes to the shared lab VM image or the build-VM pool configuration.
+- changes to the shared lab VM image or the CI runner configuration.
 - switching burn mode on or off (`last-window burn`), or changing the last-window timer, its state files or the quota tooling settings.
 If a task would need one of these, do the dev-only part, write a SKIP/NOTE line for the rest, and move on. If the permission system denies an action, do not retry it or route around it: write a NOTE and continue with other work.
 
