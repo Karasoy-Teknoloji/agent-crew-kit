@@ -109,6 +109,16 @@
     "tests/test_core_usage_price.py"
    ],
    "needs": []
+  },
+  "transcripts": {
+   "version": "1.0.0",
+   "files": [
+    "transcripts.py",
+    "tests/test_core_transcripts.py"
+   ],
+   "needs": [
+    "usage_price"
+   ]
   }
  }
 }
