@@ -14,8 +14,10 @@ from pathlib import Path
 from unittest import mock
 
 PLUG = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
-sys.path[:0] = [PLUG, os.path.join(PLUG, "bin")]
+sys.path[:0] = [PLUG, os.path.join(PLUG, "bin"), os.path.join(PLUG, "tests")]
+from copy_install import copy_bin  # noqa: E402
 import cost_fx as FX  # noqa: E402
+import cost_parse as CP  # noqa: E402
 import install_common  # noqa: E402
 import pace_forecast as PF  # noqa: E402
 
@@ -39,10 +41,7 @@ class CopyInstall(unittest.TestCase):
         root = tempfile.mkdtemp(prefix="core-copy-")
         self.addCleanup(shutil.rmtree, root, True)
         claude = os.path.join(root, ".claude")
-        for src, dst, _ in install_common.FILES + install_common.COST_FILES:
-            if dst.startswith("bin/"):
-                os.makedirs(os.path.dirname(os.path.join(claude, dst)), exist_ok=True)
-                shutil.copy(os.path.join(PLUG, src), os.path.join(claude, dst))
+        copy_bin(claude)
         return claude
 
     def run_copy(self, claude, *args):
@@ -167,6 +166,53 @@ class RateValues(unittest.TestCase):
         code = "import sys; sys.path.insert(0, %r); import cost_fx; print(cost_fx.FILE)" % os.path.join(PLUG, "bin")
         r = subprocess.run([sys.executable, "-I", "-c", code], capture_output=True, text=True, env={**os.environ, "CLAUDE_CONFIG_DIR": "cfg"}, timeout=60)
         self.assertEqual(r.stdout.strip(), os.path.join("cfg", "cost", "fx.json"), r.stderr)
+
+
+class CostValues(unittest.TestCase):
+    """The paths, key names and texts of the plugin reach kit_core/usage_price.py, and its effort field stays out."""
+    FIELDS = ["ts", "model", "k", "in", "out", "cr", "_cc", "_w1", "_w5", "adv"]
+
+    def setUp(self):
+        self.root = tempfile.mkdtemp(prefix="core-cost-")
+        self.addCleanup(shutil.rmtree, self.root, True)
+        self.package, self.override = os.path.join(self.root, "package.json"), os.path.join(self.root, "local.json")
+        for name, value in (("PRICE_PACKAGE", self.package), ("PRICE_LOCAL", self.override)):
+            p = mock.patch.object(CP, name, value)
+            p.start()
+            self.addCleanup(p.stop)
+        p = mock.patch.dict(os.environ)
+        p.start()
+        self.addCleanup(p.stop)
+        os.environ.pop("COST_PRICES", None)
+
+    def write(self, path, d):
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump(d, f)
+        return path
+
+    def test_the_key_names_of_the_price_files(self):
+        tier = {"in": 1.0, "out": 1.0, "read": 1.0, "long_prompt_threshold": 10, "long_prompt_multiplier": 5}
+        self.write(self.package, {"models": {"a": {"in": 9.0, "out": 9.0, "read": 9.0}, "b": tier}, "writing_multiplier": {"5m": 2, "1h": 3}})
+        self.write(self.override, {"models": {"a": tier}, "writing_multiplier": {"1h": 4}})
+        d = CP.load_price()
+        self.assertEqual(d, {"models": {"a": tier, "b": tier}, "writing_multiplier": {"5m": 2, "1h": 4}, "local_file": self.override})
+        r = {"model": "a-1", "in": 10, "out": 0, "cr": 0, "cw5": 10, "cw1h": 10}
+        self.assertAlmostEqual(CP.request_cost(CP.Price(d), r)[0], (10 + 10 * 2 + 10 * 4) / 1e6 * 5)
+
+    def test_the_variable_and_the_error_texts(self):
+        with self.assertRaisesRegex(CP.PriceError, "^Could not read the price table: .*package.json "):
+            CP.load_price()
+        self.write(self.package, {"models": {}})
+        os.environ["COST_PRICES"] = self.write(os.path.join(self.root, "env.json"), [])
+        with self.assertRaises(CP.PriceError) as e:
+            CP.load_price()
+        self.assertEqual(str(e.exception), "Invalid local price file: %s (root is not an object)" % os.environ["COST_PRICES"])
+
+    def test_an_open_response_has_the_fields_of_the_state_files(self):
+        self.assertEqual(list(CP.new_request(0.0, "m", "k")), self.FIELDS)
+
+    def test_the_parser_version_is_that_of_the_caches_on_disk(self):
+        self.assertEqual(CP.VERSION, 2)
 
 
 if __name__ == "__main__":

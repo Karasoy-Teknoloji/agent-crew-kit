@@ -27,7 +27,8 @@ os.environ["CLAUDE_CONFIG_DIR"] = _CFG
 os.environ["COST_TZ"] = "UTC"
 os.environ.pop("COST_PRICES", None)
 os.environ.pop("CLAUDE_SHARED_PLAN", None)
-sys.path.insert(0, BIN)
+sys.path[:0] = [BIN, HERE]
+from copy_install import copy_bin  # noqa: E402
 import cost  # noqa: E402
 import cost_incremental as CI  # noqa: E402
 import cost_parse as CP  # noqa: E402
@@ -329,11 +330,7 @@ class StatusLineAction(unittest.TestCase):
         cls.home = os.path.join(_ROOT, "slhome")
         os.makedirs(os.path.join(cls.home, ".claude", "bin"))
         os.makedirs(os.path.join(cls.home, ".claude", "cost"))
-        for f in os.listdir(BIN):
-            if f.startswith("cost"):
-                shutil.copy(os.path.join(BIN, f), os.path.join(cls.home, ".claude", "bin", f))
-        for f in ("hidden.py", "hidden_loader.py", "runlog.py"):      # a copy install ships these next to the scripts (install_common FILES)
-            shutil.copy(os.path.join(BIN, "..", "..", "..", "tools", f), os.path.join(cls.home, ".claude", "bin", f))
+        copy_bin(os.path.join(cls.home, ".claude"))
         with open(os.path.join(cls.home, ".claude", "cost", "fx.json"), "w") as f:
             json.dump({"rate": 50.0, "t": time.time()}, f)   # "t" = fetched now: a rate without it counts as stale and is fetched from TCMB
         with open(os.path.join(cls.home, ".claude", "settings.json"), "w") as f:

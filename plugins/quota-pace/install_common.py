@@ -55,6 +55,7 @@ FILES = [
 ]
 # Optional cost statistics (source relative to this folder, destination relative to ~/.claude, platform)
 COST_FILES = [
+    ("../../tools/kit_core/usage_price.py", "bin/kit_core/usage_price.py", "both"),     # the prices and the cost formula of bin/cost_parse.py
     ("bin/cost.py", "bin/cost.py", "both"),
     ("bin/cost_core.py", "bin/cost_core.py", "both"),
     ("bin/cost_parse.py", "bin/cost_parse.py", "both"),
