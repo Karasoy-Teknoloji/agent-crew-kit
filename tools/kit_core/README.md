@@ -6,10 +6,12 @@ and texts in a thin layer outside this folder.
 | Want | Command |
 |---|---|
 | Is it solved already, here or on the other side? | `python3 tools/kit_core/upstream_check.py --find <topic or file>` |
-| Is a copy still what the core has? | `python3 tools/kit_core/core_sync.py status` |
+| Is a copy still what the core has? | `python3 tools/kit_core/core_sync.py status`; in your CI `--core <fresh clone> status --pins origin/main` also finds an edited pin |
 | Take a module, or a newer version | `core_sync.py take <module>` |
 | Give a fix back | `core_sync.py offer <module>`, raise its version in `manifest.json`, run its tests, commit, `take` on each side |
-| Roll back | `core_sync.py take <module>@<older version>` |
+| Take everything newer, e.g. from a daily job | `core_sync.py update`, then commit on a branch, run the tests and review it like any change |
+| Roll back | `core_sync.py take <module>@<older version>`; `update` then waits for a version newer than the one you left |
+| Stop changes made in a copy | `core_sync.py gate` in the pre-commit hook of your repo (exit code 3: refuse) |
 
 ## A module
 

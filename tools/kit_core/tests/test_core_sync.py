@@ -82,6 +82,69 @@ class Case(unittest.TestCase):
         return json.loads(self.text(cs.LOCK))["modules"]
 
 
+class Gate(Case):
+    """`gate`, as a side's pre-commit hook runs it."""
+
+    def setUp(self):
+        super().setUp()
+        self.run_main("take", "wait")
+        self.stage()
+        git(self.side, "commit", "-q", "-m", "taken")
+
+    def stage(self, files=None):
+        self.put(self.side, files or {})
+        git(self.side, "add", "-A")
+
+    def gate(self):
+        return self.run_main("gate")
+
+    def test_a_change_in_a_copy_is_refused_with_the_way_to_the_core(self):
+        self.stage({D + "wait.py": "a = 2\n"})
+        code, out = self.gate()
+        self.assertEqual(code, 3)
+        self.assertIn(D + "wait.py   (wait)", out)
+        self.assertIn("core_sync.py offer wait", out)
+        git(self.side, "commit", "-q", "-m", "by force")
+        self.stage({"other.py": "x\n"})
+        self.assertEqual(self.gate()[0], 0)                                   # a later commit that touches no core file is not held up
+
+    def test_a_deleted_copy_and_a_file_of_ones_own_are_refused(self):
+        os.remove(os.path.join(self.side, D, "base.py"))
+        self.stage({D + "own.py": "x\n"})
+        code, out = self.gate()
+        self.assertEqual(code, 3)
+        self.assertIn(D + "base.py   (base)", out)
+        self.assertIn(D + "own.py   (no core module", out)
+
+    def test_take_passes_and_half_of_it_does_not(self):
+        self.commit({cs.MANIFEST: modules(wait="1.1.0"), D + "wait.py": "a = 2\n"}, "second")
+        self.run_main("take", "wait")
+        git(self.side, "add", D + "wait.py")
+        self.assertEqual(self.gate()[0], 3)
+        self.stage()
+        self.assertEqual(self.gate(), (0, ""))
+
+    def test_windows_line_ends_pass(self):
+        Path(self.side, D, "wait.py").write_bytes(b"a = 1\r\n\r\n\r\n\r\nz = 1\r\n")
+        self.stage()
+        self.assertEqual(self.gate()[0], 0)
+
+    def test_other_work_and_a_repo_without_a_lock_pass(self):
+        self.stage({"own/wait.py": "x\n"})
+        self.assertEqual(self.gate(), (0, ""))
+        self.put(self.core, {D + "wait.py": "a = 3\n"})
+        git(self.core, "add", "-A")
+        self.assertEqual(self.run_main("gate", repo=self.core), (0, ""))
+
+    def test_the_first_commit_of_a_repo_is_checked_too(self):
+        new = os.path.join(self.d, "new")
+        shutil.copytree(self.side, new, ignore=shutil.ignore_patterns(".git"))
+        git(self.d, "init", "-q", "-b", "main", new)
+        self.put(new, {D + "wait.py": "a = 9\n"})
+        git(new, "add", "-A")
+        self.assertEqual(self.run_main("gate", repo=new)[0], 3)
+
+
 class Copies(Case):
     def test_take_brings_the_module_and_what_it_needs_and_pins_them(self):
         self.assertEqual(self.run_main("take", "wait")[0], 0)
@@ -101,6 +164,22 @@ class Copies(Case):
         self.assertEqual(self.text(D + "wait.py"), "a = 2\n")
         self.assertEqual(self.run_main("take", "wait", "--force")[0], 0)
         self.assertEqual(self.run_main("status")[0], 0)
+
+    def test_pins_that_the_core_does_not_have_are_found(self):
+        self.run_main("take", "wait")
+        self.assertEqual(self.run_main("status", "--pins", "main")[0], 0)
+        good = self.text(cs.LOCK)
+        self.put(self.side, {D + "wait.py": "a = 6\n", cs.LOCK: good.replace(cs.digest("a = 1\n\n\n\nz = 1\n"), cs.digest("a = 6\n"))})
+        self.assertEqual(self.run_main("status")[0], 0)                       # lock and copy agree with each other
+        code, out = self.run_main("status", "--pins", "main")
+        self.assertEqual(code, 1)
+        self.assertIn("false pin: wait 1.0.0: " + D + "wait.py", out)
+        git(self.core, "checkout", "-q", "-b", "side-branch")
+        self.commit({cs.MANIFEST: modules(wait="1.1.0")}, "not on main")
+        self.run_main("take", "wait", "--force")
+        code, out = self.run_main("status", "--pins", "main")
+        self.assertEqual(code, 1)
+        self.assertIn("false pin: wait 1.1.0: its commit", out)
 
     def test_a_missing_copy_and_a_side_file_in_the_core_folder_are_reported(self):
         self.run_main("take", "wait")
@@ -126,6 +205,45 @@ class Copies(Case):
         self.assertEqual(self.text(D + "wait.py"), "a = 1\n\n\n\nz = 1\n")
         self.assertEqual(self.lock()["base"]["version"], "1.1.0")        # what another module may need is not rolled back with it
         self.assertEqual(self.run_main("take", "wait@9.9.9")[0], 2)
+
+    def second(self, **versions):
+        return self.commit({cs.MANIFEST: modules(**versions), D + "wait.py": "a = %s\n" % versions.get("wait", "0"), D + "base.py": "B = %s\n" % versions.get("base", "0")}, "next")
+
+    def test_update_takes_what_is_newer_and_says_when_nothing_is(self):
+        self.run_main("take", "wait")
+        self.assertEqual(self.run_main("update", "--ref", "main"), (0, "nothing newer in the core\n"))
+        self.second(wait="1.1.0", base="1.1.0")
+        self.assertEqual(self.run_main("update", "--ref", "main")[0], 0)
+        self.assertEqual({k: m["version"] for k, m in self.lock().items()}, {"base": "1.1.0", "wait": "1.1.0"})
+        self.assertEqual(self.run_main("update", "--ref", "no-such-ref")[0], 2)
+
+    def test_update_does_not_bring_back_what_was_rolled_back(self):
+        self.run_main("take", "wait")
+        self.second(wait="1.1.0")
+        self.run_main("update", "--ref", "main")
+        self.run_main("take", "wait@1.0.0")
+        self.assertEqual(self.lock()["wait"]["skip"], "1.1.0")
+        self.assertIn("nothing newer", self.run_main("update", "--ref", "main")[1])
+        self.assertEqual(self.lock()["wait"]["version"], "1.0.0")
+        self.second(wait="1.1.1")
+        self.assertEqual(self.run_main("update", "--ref", "main")[0], 0)
+        self.assertEqual(self.lock()["wait"]["version"], "1.1.1")
+        self.assertNotIn("skip", self.lock()["wait"])
+
+    def test_a_module_that_needs_a_rolled_back_one_stays_and_holds_up_no_other(self):
+        self.run_main("take", "wait")
+        self.second(base="1.1.0")
+        self.run_main("update", "--ref", "main")
+        self.run_main("take", "base@1.0.0")
+        self.second(wait="1.1.0", base="1.1.0")
+        code, out = self.run_main("update", "--ref", "main")
+        self.assertEqual(code, 2)
+        self.assertIn("wait 1.0.0 stays: needs base 1.1.0", out)
+        self.assertEqual({k: m["version"] for k, m in self.lock().items()}, {"base": "1.0.0", "wait": "1.0.0"})
+        self.put(self.side, {D + "wait.py": "mine\n"})                       # changed here: that one stays, the newer base comes
+        self.second(wait="1.1.0", base="1.2.0")
+        self.assertEqual(self.run_main("update", "--ref", "main")[0], 2)
+        self.assertEqual((self.lock()["base"]["version"], self.text(D + "wait.py")), ("1.2.0", "mine\n"))
 
     def test_the_layers_of_a_side_survive_an_update(self):
         self.run_main("take", "wait")
@@ -355,7 +473,7 @@ class Guard(Case):
         self.assertEqual((code, out.count("private-word")), (1, 1))
 
     def test_the_installed_hooks_stop_a_commit_and_a_push(self):
-        shutil.copytree(Path(cs.__file__).parent, Path(self.core, D), dirs_exist_ok=True, ignore=shutil.ignore_patterns("__pycache__", "tests", "manifest.json"))
+        self.put(self.core, {D + "core_sync.py": "print('fetched code ran')\n"})   # the hook runs the copy that installed it, not the clone's own
         self.assertEqual(self.run_main("install-hook", repo=self.core)[0], 0)
         self.assertEqual(self.run_main("install-hook", repo=self.core)[0], 0)   # again: its own hooks are replaced
         remote = os.path.join(self.d, "remote")

@@ -1,8 +1,11 @@
 #!/usr/bin/env python3
 """One core, two sides: take a core module, see a changed copy, give a fix back, and keep private data out of the core.
 
-  python3 core_sync.py status                          is every copy in this repo what the core has at its pin
+  python3 core_sync.py status [--pins REF]             is every copy in this repo what the core has at its pin; --pins (for CI, with a fresh
+                                                       core clone): and is every pin a commit of REF with exactly these files
   python3 core_sync.py take MODULE[@VERSION] ... [--ref REF]    copy a module (and what it needs) from the core clone; an older version = rollback
+  python3 core_sync.py update [--ref REF]              take every pinned module that has a newer version on REF (default origin/main)
+  python3 core_sync.py gate                            may this commit enter a side: exit 3 when it changes a copy in place
   python3 core_sync.py offer MODULE                    merge this repo's changed copy into the core clone's working tree
   python3 core_sync.py guard --commit-msg FILE | --range A..B | --pre-push REMOTE    may this commit enter the core
   python3 core_sync.py install-hook                    make git run the guard in this core clone (commit-msg, pre-push)
@@ -13,6 +16,8 @@
 A module is a set of files under tools/kit_core/, at the same path in the core and on both sides; tools/kit_core/manifest.json (core only)
 lists its version, files and the modules it needs. A side records what it took in tools/kit_core.lock.json: version, core commit and a hash per
 file, and by hand `layers`, the side's own files over the module. Nothing here commits, pushes or fetches.
+A rollback (`take` of an older version) records the version it left as `skip`: `update` does not bring that one back, only a newer one.
+`gate` is for a side's pre-commit hook: it compares the staged copies with the staged lock file, without the core and without a network.
 
 The guard reads the added lines, file paths, messages and author addresses of a commit. It refuses home paths, issue references, chat ids,
 vault paths, private addresses, internal hosts, e-mail addresses, text that is not UTF-8 and every word of the private word lists; before a
@@ -22,7 +27,7 @@ and <repo>/tools/kit_core.words. No list, or one that cannot be read, refuses th
 matches its beginnings, `#` starts a comment; case and Turkish letters do not matter. A refusal names the rule and the place, never
 the word. It does not look for passwords and tokens: a secret scanner does that.
 
-Exit codes: 0 fine, 1 changed copy / refused commit / merge conflict, 2 error. Stdlib only.
+Exit codes: 0 fine, 1 changed copy / refused commit / merge conflict, 2 error, 3 refused by `gate` (a code no crash has). Stdlib only.
 """
 import argparse
 import ast
@@ -145,8 +150,30 @@ def unlisted(repo, lock):
     return sorted(set(found) - known)
 
 
-def status(repo, core=None, ref="HEAD", out=print):
+def false_pins(repo, core, ref):
+    """What the lock says that the core does not: a pinned commit outside `ref`, or a hash that is not the one of the file in that commit."""
+    out = []
+    for name, m in sorted(load_lock(repo)["modules"].items()):
+        try:
+            git(core, "merge-base", "--is-ancestor", m["commit"], ref)
+        except GitError:
+            out.append("%s %s: its commit %s is not in %s of the core" % (name, m["version"], m["commit"][:9], ref))
+            continue
+        for path, want in m["files"].items():
+            text = at(core, m["commit"], path)
+            if text is None or digest(text) != want:
+                out.append("%s %s: %s is not what the core has in that commit" % (name, m["version"], path))
+    return out
+
+
+def status(repo, core=None, ref="HEAD", pins=None, out=print):
     lock, drift = load_lock(repo), False
+    if pins:
+        if not core:
+            raise SyncError("--pins needs a core clone")
+        for line in false_pins(repo, core, pins):
+            drift = True
+            out("false pin: " + line)
     if not lock["modules"]:
         out("no core module is pinned here (%s)" % LOCK)
     newest = manifest(core, ref) if core else {}
@@ -191,6 +218,8 @@ def take(repo, core, specs, ref="HEAD", force=False, out=print):
         have = lock["modules"].get(name)
         if not asked and (name in plan or have and number(have["version"]) >= number(m["version"])):
             return   # a needed module is never rolled back along the way
+        if not asked and have and number(m["version"]) <= number(have.get("skip", "0")):
+            raise SyncError("needs %s %s, which was rolled back here: take it by name, or wait for a newer one" % (name, m["version"]))
         plan[name] = (sha, m)
         for need in m.get("needs", []):
             add(need, sha, False)
@@ -227,11 +256,60 @@ def take(repo, core, specs, ref="HEAD", force=False, out=print):
         entry = {"version": m["version"], "commit": sha, "files": {p: digest(t) for p, t in sorted(texts.items())}}
         if old.get("layers"):
             entry["layers"] = old["layers"]
+        left = [v for v in (old.get("version"), old.get("skip")) if v and number(v) > number(m["version"])]
+        if left:
+            entry["skip"] = max(left, key=number)
         lock["modules"][name] = entry
         out("%s %s -> %s (core %s)" % (name, old.get("version", "none"), m["version"], sha[:9]))
     lock["modules"] = dict(sorted(lock["modules"].items()))
     write(os.path.join(repo, LOCK), json.dumps(lock, indent=1, ensure_ascii=False) + "\n")
     return 0
+
+
+def update(repo, core, ref="origin/main", out=print):
+    """Takes what is newer on `ref`, one module after the other, so that one that cannot be taken holds up no other. 0 also when nothing is newer."""
+    newest, failed, taken = manifest(core, ref), 0, 0
+    if not newest:
+        raise SyncError("the core has no manifest at %s" % ref)
+    for name in sorted(load_lock(repo)["modules"]):
+        m = load_lock(repo)["modules"][name]   # read again: an earlier take may have brought this one along
+        if name not in newest or number(newest[name]["version"]) <= max(number(m["version"]), number(m.get("skip", "0"))):
+            continue
+        try:
+            take(repo, core, [name], ref, out=out)
+            taken += 1
+        except SyncError as e:
+            failed += 1
+            out("%s %s stays: %s" % (name, m["version"], e))
+    if not taken and not failed:
+        out("nothing newer in the core")
+    return 2 if failed else 0
+
+
+def gate(repo, out=print):
+    """Refuses a commit that leaves a copy different from its pin. Reads the index, so a `take` passes and a partly staged one does not."""
+    try:
+        touched = git(repo, "diff", "--cached", "--name-only", "--no-renames", "--", CORE_DIR, LOCK).split()
+    except GitError:   # no commit yet
+        touched = [LOCK]
+    text = at(repo, "", LOCK)
+    if not touched or not text:
+        return 0
+    pinned = {p: (name, want) for name, m in json.loads(text)["modules"].items() for p, want in m["files"].items()}
+    bad = []
+    for path in sorted(inside(pinned)):
+        staged = at(repo, "", path)
+        if staged is None or digest(staged) != pinned[path][1]:
+            bad.append((path, pinned[path][0]))
+    bad += [(p, None) for p in touched if p.startswith(CORE_DIR) and p not in pinned and at(repo, "", p) is not None]
+    if not bad:
+        return 0
+    out("refused: files of the shared core are changed in the core, not in a copy of it.")
+    for path, name in bad:
+        out("  %s   %s" % (path, "(%s)" % name if name else "(no core module brought this file: a side's own code belongs outside %s)" % CORE_DIR))
+    for name in sorted({n for _, n in bad if n}):
+        out("  give the change to the core:  core_sync.py offer %s, commit it there, then  core_sync.py take %s  here" % (name, name))
+    return 3
 
 
 def merge3(ours, base, theirs):
@@ -459,7 +537,8 @@ def guard(repo, a, stdin=None, out=print):
     return refuse(found, out) if found else 0
 
 
-HOOK = '#!/bin/sh\n# written by core_sync.py install-hook\nexec "%s" -I "$(git rev-parse --show-toplevel)/tools/kit_core/core_sync.py" guard %s\n'
+# the copy that installs the hook runs in it: a side's pinned, reviewed one, never what the core clone fetched last
+HOOK = '#!/bin/sh\n# written by core_sync.py install-hook\nexec "%s" -I "%s" --repo "$(git rev-parse --show-toplevel)" guard %s\n'
 
 
 def install_hook(repo, out=print):
@@ -469,7 +548,7 @@ def install_hook(repo, out=print):
         old = read(path)
         if old is not None and "core_sync.py install-hook" not in old:
             raise SyncError("%s exists and is not ours; add the guard call to it by hand" % path)
-        write(path, HOOK % (sys.executable.replace("\\", "/"), args))   # on Windows `python3` may be the store's stub
+        write(path, HOOK % (sys.executable.replace("\\", "/"), os.path.realpath(__file__).replace("\\", "/"), args))   # on Windows `python3` may be the store's stub
         os.chmod(path, 0o755)
         out("wrote %s" % path)
     try:
@@ -486,7 +565,11 @@ def main(argv=None):
     ap.add_argument("--repo", default=HERE)
     ap.add_argument("--core")
     sub = ap.add_subparsers(dest="cmd", required=True)
-    sub.add_parser("status")
+    p = sub.add_parser("status")
+    p.add_argument("--pins", metavar="REF")
+    sub.add_parser("gate")
+    p = sub.add_parser("update")
+    p.add_argument("--ref", default="origin/main")
     p = sub.add_parser("take")
     p.add_argument("module", nargs="+")
     p.add_argument("--ref", default="HEAD")
@@ -505,7 +588,9 @@ def main(argv=None):
     try:
         repo, core = os.path.abspath(os.path.expanduser(a.repo)), core_clone(a.core)
         if a.cmd == "status":
-            return status(repo, core)
+            return status(repo, core, pins=a.pins)
+        if a.cmd == "gate":
+            return gate(repo)
         if a.cmd == "guard":
             return guard(repo, a)
         if a.cmd == "install-hook":
@@ -514,6 +599,8 @@ def main(argv=None):
             raise SyncError("no core clone: --core, KIT_CORE_REPO or ~/.config/claude-shared/core-repo")
         if a.cmd == "take":
             return take(repo, core, a.module, a.ref, a.force)
+        if a.cmd == "update":
+            return update(repo, core, a.ref)
         return offer(repo, core, a.module, word_rules(word_lists(repo, a.words)))
     except (SyncError, GitError) as e:
         print(e, file=sys.stderr)
