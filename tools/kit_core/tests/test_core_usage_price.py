@@ -106,6 +106,7 @@ class OneResponse(unittest.TestCase):
 
     def test_the_time_of_a_line(self):
         self.assertEqual([up.ts_epoch(s) for s in ("1970-01-02T00:00:01Z", "1970-01-02T00:00:01.25Z", "1970-01-02T00:00:01.Z")], [86401, 86401.25, 86401])
+        self.assertEqual([up.ts_epoch(s) for s in ("1969-12-31T23:59:59Z", "2024-02-29T12:30:00Z", "2100-03-01T00:00:00Z")], [-1, 1709209800, 4107542400])
         for bad in ("", "yesterday", "1970-01-0xT00:00:01Z"):
             with self.assertRaises(ValueError):
                 up.ts_epoch(bad)

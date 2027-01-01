@@ -18,12 +18,13 @@ A response: {"ts", "model", effort_field, "k" (hash of its key), "in", "out", "c
 
 A side that caches results keeps a number of its own in the cache key and raises it when a new version of this module counts differently.
 """
-import calendar
+import datetime
 import hashlib
 import json
 import os
 import re
 
+_EPOCH_DAY = datetime.date(1970, 1, 1).toordinal()
 _TS_CACHE_MAX = 300000
 _ts_cache = {}
 
@@ -33,7 +34,9 @@ def ts_epoch(s):
     k = s[:19]
     base = _ts_cache.get(k)
     if base is None:
-        base = calendar.timegm((int(s[0:4]), int(s[5:7]), int(s[8:10]), int(s[11:13]), int(s[14:16]), int(s[17:19]), 0, 0, 0))
+        year, month, day, hour, minute, second = int(s[0:4]), int(s[5:7]), int(s[8:10]), int(s[11:13]), int(s[14:16]), int(s[17:19])
+        days = datetime.date(year, month, 1).toordinal() - _EPOCH_DAY + day - 1      # calendar.timegm, whose import costs a status line 2 ms
+        base = ((days * 24 + hour) * 60 + minute) * 60 + second
         if len(_ts_cache) > _TS_CACHE_MAX:
             _ts_cache.clear()
         _ts_cache[k] = base
