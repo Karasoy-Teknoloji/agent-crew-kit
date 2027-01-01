@@ -19,6 +19,7 @@ sys.path.insert(0, os.path.normpath(os.path.join(os.path.dirname(os.path.abspath
 from kit_core import local_process as lp  # noqa: E402
 
 NT = os.name == "nt"
+ANSWERS = unittest.skipUnless(NT or os.path.isdir("/proc"), "this system has neither /proc nor the Windows API: every answer is empty")
 ME = "S-1-5-21-1-2-3-1001"
 OTHER = "S-1-5-21-1-2-3-9999"
 
@@ -50,6 +51,7 @@ class Here(unittest.TestCase):
         self.addCleanup(lambda: [x.close() for x in (client, accepted, server)])
         return client, accepted
 
+    @ANSWERS
     def test_the_start_of_a_running_process_is_stable_and_an_exited_one_has_none(self):
         me = lp.pid_start(os.getpid())
         self.assertTrue(me and me.isdigit(), me)
@@ -63,6 +65,7 @@ class Here(unittest.TestCase):
     def test_a_process_always_has_somebody_above_it(self):
         self.assertGreater(lp.claude_pid(), 0)
 
+    @ANSWERS
     def test_the_client_of_a_connection_is_found(self):
         _, accepted = self.connection()
         self.assertEqual(lp.peer_pid(Writer(accepted.getpeername(), accepted.getsockname())), os.getpid())

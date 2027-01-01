@@ -232,7 +232,7 @@
    ]
   },
   "local_process": {
-   "version": "1.0.0",
+   "version": "1.0.1",
    "files": [
     "local_process.py",
     "tests/test_core_local_process.py"
