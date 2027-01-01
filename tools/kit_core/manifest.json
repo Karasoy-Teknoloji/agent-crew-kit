@@ -178,7 +178,7 @@
    "needs": []
   },
   "cost_ratio": {
-   "version": "1.0.0",
+   "version": "1.0.1",
    "files": [
     "cost_ratio.py",
     "tests/test_core_cost_ratio.py"

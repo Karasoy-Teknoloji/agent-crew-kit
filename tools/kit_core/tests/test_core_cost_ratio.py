@@ -53,7 +53,7 @@ class Ratio(unittest.TestCase):
                            ("too few kept", (*steady([8, 8, 8, 100]), N, NOW)), ("empty", ([], {}, N, NOW))):
             with self.subTest(name):
                 self.assertIsNone(CR.compute(*args))
-        self.assertEqual(CR.compute(rows, minutes, N, NOW + 7 * 86400 - 3 * 3600, min_windows=1)["n"], 1)
+        self.assertEqual([CR.compute(rows, minutes, N, NOW + 7 * 86400 - h * 3600, min_windows=1)["n"] for h in (0, 1, 3)], [1, 2, 4])   # a window counts up to its 7th day
 
     def test_minutes_of_a_scan(self):
         self.assertEqual(CR.minute_sums({"a": {"m": {"5": 1.0, "6": 2.0}}, "b": {"m": {"5": 0.5}}, "c": {"m": None}, "d": {}}, "m"), {5: 1.5, 6: 2.0})
