@@ -70,6 +70,16 @@
    ],
    "needs": []
   },
+  "rule_build": {
+   "version": "1.0.0",
+   "files": [
+    "rule_build.py",
+    "tests/test_core_rule_build.py"
+   ],
+   "needs": [
+    "rule_text"
+   ]
+  },
   "line_wrap": {
    "version": "1.0.0",
    "files": [
