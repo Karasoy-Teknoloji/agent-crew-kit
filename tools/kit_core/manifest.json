@@ -246,6 +246,14 @@
     "tests/test_core_local_ws.py"
    ],
    "needs": []
+  },
+  "cdp_client": {
+   "version": "1.0.0",
+   "files": [
+    "cdp_client.py",
+    "tests/test_core_cdp_client.py"
+   ],
+   "needs": []
   }
  }
 }
