@@ -186,6 +186,14 @@
    "needs": [
     "cost_scan"
    ]
+  },
+  "cost_efficiency": {
+   "version": "1.0.0",
+   "files": [
+    "cost_efficiency.py",
+    "tests/test_core_cost_efficiency.py"
+   ],
+   "needs": []
   }
  }
 }

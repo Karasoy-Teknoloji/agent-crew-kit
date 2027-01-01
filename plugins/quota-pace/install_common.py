@@ -64,6 +64,7 @@ COST_FILES = [
     ("bin/cost.py", "bin/cost.py", "both"),
     ("bin/cost_core.py", "bin/cost_core.py", "both"),
     ("bin/cost_parse.py", "bin/cost_parse.py", "both"),
+    ("../../tools/kit_core/cost_efficiency.py", "bin/kit_core/cost_efficiency.py", "both"),     # the rules of bin/cost_efficiency.py
     ("bin/cost_efficiency.py", "bin/cost_efficiency.py", "both"),     # imported by bin/cost_share.py
     ("bin/cost_share.py", "bin/cost_share.py", "both"),
     ("../../tools/runlog.py", "bin/runlog.py", "both"),     # the rolling run log of the scheduled job (a clone install finds it in tools/)

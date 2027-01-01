@@ -18,6 +18,7 @@ PLUG = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)),
 sys.path[:0] = [PLUG, os.path.join(PLUG, "bin"), os.path.join(PLUG, "tests")]
 from copy_install import copy_bin  # noqa: E402
 import cost_core as CC  # noqa: E402
+import cost_efficiency as CE  # noqa: E402
 import cost_fx as FX  # noqa: E402
 import cost_incremental as CI  # noqa: E402
 import cost_parse as CP  # noqa: E402
@@ -574,6 +575,35 @@ class RatioValues(unittest.TestCase):
         code = "import sys; sys.path.insert(0, %r); import cost_ratio as c; print(c.RATIO, c.HISTORY)" % os.path.join(PLUG, "bin")
         r = subprocess.run([sys.executable, "-I", "-c", code], capture_output=True, text=True, env={**os.environ, "CLAUDE_CONFIG_DIR": "cfg"}, timeout=60)
         self.assertEqual(r.stdout.split(), [os.path.join("cfg", "cost", "ratio.json"), os.path.join("cfg", "pace-history.csv")], r.stderr)
+
+
+class EfficiencyValues(unittest.TestCase):
+    """The field names, words and version of the weekly files reach kit_core/cost_efficiency.py: the files of all machines are read by all of them."""
+
+    def test_a_summary_and_its_text(self):
+        figures = {"usd_total": 2.0, "tl": 80.0, "quota_share_tl": 1.0, "week_percent": 0.5, "in": 3}
+        report = {"fx_rate": 40.0, "projects": [{"project": None, "jobs": [dict(figures, session="s1")]}], "sessions": [dict(figures, session="s1"), dict(figures, session="s2")]}
+        got = CE.build_summary(report, "A", "2026-11-04", 3)
+        one = '{"tok": {"in": %d, "out": 0, "cr": 0, "cw5": 0, "cw1h": 0}, "usd": %s, "tl_api": %s, "tl_subscription": %s, "quota_percent": %s}'
+        self.assertEqual(json.dumps(got), '{"version": 1, "person": "A", "week": "2026-W45", "start": "2026-11-02", "end": "2026-11-08", "fx_rate": 40.0, "done": 3, "total": %s, "projects": {"unknown": %s, "main-session": %s}}'
+                         % (one % (9, 4.0, 160.0, 2.0, 1.0), one % (6, 2.0, 80.0, 1.0, 0.5), one % (3, 2.0, 80.0, 1.0, 0.5)))
+        self.assertEqual(CE.efficiency_rank({"A": got}, "2026-11-04"), [("A", 160 / 3)])
+        self.assertEqual(CE.efficiency_key({"A": got}, "2026-11-04"), [("A", 3, 0)])
+        self.assertEqual(CE.project_distribution(got), "unknown 50% · main-session 50%")
+
+    def test_the_count_comes_from_the_done_column_and_is_kept(self):
+        done = {"fields": {"Status": {"options": {"Done": "x"}}}}
+        board = mock.Mock(MIN_GQL=50, norm_name=str.lower)
+        board.load_ids.return_value = {"boards": {"12": done, "47": done, "3": {"fields": {}}}}
+        board.rates.return_value = ({"remaining": 50}, None)
+        board.list_items.side_effect = lambda ids, k, status: [{"assignees": ["a"], "status_at": "2026-11-04T10:00:00Z", "url": k + status}]
+        with tempfile.TemporaryDirectory() as root, mock.patch.object(CE, "_cache_path", return_value=os.path.join(root, "d.json")), \
+                mock.patch.object(CE, "_tools_module", return_value=board), mock.patch.object(CE, "SEPARATE_BOARDS", ("47",)), mock.patch.object(CE, "_log") as log:
+            self.assertEqual([CE.done_count("A", "2026-11-04", t) for t in (1000, 1000 + 6 * 3600 - 1)], [1, 1])
+            self.assertEqual([c.args[1:] for c in board.list_items.call_args_list], [("12", "Done")])
+            board.rates.return_value = ({"remaining": 49}, None)
+            self.assertIsNone(CE.done_count("A", "2026-11-04", 1000 + 6 * 3600))
+            self.assertEqual(log.call_args.args, ("no finished count: RuntimeError: GraphQL budget low (49)",))
 
 
 if __name__ == "__main__":
