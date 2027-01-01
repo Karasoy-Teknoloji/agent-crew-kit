@@ -93,6 +93,14 @@
     "tests/test_core_quota_lines.py"
    ],
    "needs": []
+  },
+  "fx": {
+   "version": "1.0.0",
+   "files": [
+    "fx.py",
+    "tests/test_core_fx.py"
+   ],
+   "needs": []
   }
  }
 }
