@@ -16,7 +16,6 @@ Check against our rules:
 - Reuse before adding: a new field, setting, endpoint, script or helper where an existing one does the job.
 - EF migrations only via `dotnet ef`; flag hand-written migration or snapshot edits. Every release can be rolled back: expand-only migrations with a working `Down()`, no drop/rename in the same release.
 - No PRs; flag anything that assumes PR review.
-- WinForms/DevExpress static UI setup belongs in `InitializeComponent` (.Designer.cs), not in the form class.
 - Real bugs: logic errors, null handling, races, security, secrets in code or logs.
 
 Rate each finding 0-100 confidence; report only findings >= 80, with file:line, why it is a problem, and a concrete fix. Group as Critical / Important. If none, say so in one line.

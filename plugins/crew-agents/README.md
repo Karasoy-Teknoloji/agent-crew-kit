@@ -31,7 +31,7 @@ The coordinator picks the starting rung by difficulty and risk (hard, production
 | `Explore` | Haiku, default effort | Read, Grep, Glob, Bash (read-only) | broad read-only code search; keeps the built-in name so it replaces the built-in `Explore` |
 | `research-sm` | Sonnet, medium | all but Write/Edit (read-only) | discovery and research: tracing a flow, reading log/DB/panel state, docs |
 | `reviewer-oh` | Opus, high | all but Write/Edit (read-only) | the independent review of a high-risk diff before merge or release (WORKING-RULES.md) |
-| `verifier-hm` | Haiku, medium | all but Write/Edit | build/test verification through the VM runner, pass/fail only |
+| `verifier-hm` | Haiku, medium | all but Write/Edit | build/test verification on the CI runners (UI tests: lab VMs), pass/fail only |
 | `operations-sm` | Sonnet, medium | all | ops and diagnostics (Vault, VPN/SSH, logs); stops at lasting or risky steps |
 | `release-ops-oh` | Opus, high | all | approved prod/customer operations: CI release dispatch, license API version assignment, server updates, Vault writes |
 | `security-oh` | Opus, high | all | security review and hardening of our own systems; fixes only after approval |

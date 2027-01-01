@@ -77,7 +77,7 @@ Signals found by the wrapper just now (verify before acting):
 - purchases or anything that costs money outside this quota;
 - Vault, permission, firewall or network changes;
 - product-behaviour decisions (if the issue leaves the behaviour open, SKIP it);
-- changes to the shared lab VM image or the build-VM pool configuration.
+- changes to the shared lab VM image or the CI runner configuration.
 - switching burn mode on or off (`last-window burn`), or changing the last-window timer, its state files or the quota tooling settings.
 If a task would need one of these, do the dev-only part, write a SKIP/NOTE line for the rest, and move on. If the permission system denies an action, do not retry it or route around it: write a NOTE and continue with other work.
 

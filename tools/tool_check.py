@@ -48,7 +48,7 @@ TOOLS = [
     Tool("git", ["git"], REQUIRED, winget="Git.Git", apt="git", brew="git", using="every script and agent"),
     Tool("gh", ["gh"], REQUIRED, winget="GitHub.cli", apt="gh", brew="gh", using="tools/gh_board.py, tools/gh_limit.py, last_window.py"),
     Tool("ssh", ["ssh"], REQUIRED, winget="Microsoft.OpenSSH.Beta", apt="openssh-client", brew="openssh",
-         using="remote hosts and lab/build VMs, git over ssh"),
+         using="remote hosts and lab VMs, git over ssh"),
     Tool("jq", ["jq"], REQUIRED, winget="jqlang.jq", apt="jq", brew="jq", using="install.sh, statusline.sh, sh scripts and tests"),
     Tool("curl", ["curl"], REQUIRED, winget="cURL.cURL", apt="curl", brew="curl", using="tools/vault_cli.py, docs"),
     Tool("node/npx", ["node"], RECOMMENDED, winget="OpenJS.NodeJS.LTS", apt="nodejs npm", brew="node", using="docs/browser-mcp.md (npx MCP servers)"),
