@@ -46,11 +46,11 @@ STATE = Path.home() / ".claude" / "rules-watch.json"
 REPO = Path(__file__).resolve().parent.parent
 # Paths whose changes on main are reported; override with RULES_WATCH_PATHS="a,b".
 WATCH = [p.strip() for p in os.environ.get("RULES_WATCH_PATHS", "").split(",") if p.strip()] \
-    or ["rules", "plugins/quota-pace"]
+    or ["rules", "plugins/quota-pace", "tools/kit_core"]
 QUOTA = "plugins/quota-pace"  # installed into ~/.claude by install.sh/install.ps1: needs a re-run after a merge (not in direct mode)
 QUOTA_STATUS = Path.home() / ".claude" / "quota-pace.json"  # the installer's mode record (install_common.py mode record)
 QUOTA_LOCK = Path.home() / ".claude" / "quota-pace.lock"  # one auto-update at a time when several sessions start together
-QUOTA_PATHS = [QUOTA, "plugins/crew-agents/tools"]          # what the direct install runs from the clone
+QUOTA_PATHS = [QUOTA, "plugins/crew-agents/tools", "tools/kit_core"]     # what the direct install runs from the clone (a copy install copies it)
 # Self-check limit in seconds (normally 2-5 s). Worst case of the whole update: fetch 10 + merge 10 + check 30 + reset 10.
 PROBE_DURATION = int(os.environ.get("RULES_WATCH_PROBE_DURATION") or 30)
 LOST = REPO / "tools" / "lost_work.py"                      # lost-work scan; started in the background, never waited for
@@ -491,7 +491,7 @@ def refresh_rules(old):
             note = (f"New team changes on main in {paths}, not in your copy (not applied):\n" + shown
                     + f"\nReview: git -C {REPO.as_posix()} diff HEAD...origin/main -- {' '.join(WATCH)}"
                     + f"\nApply: git -C {REPO.as_posix()} merge origin/main")
-            if QUOTA in WATCH and not mode and git("log", "--format=%h", "origin/main", "^HEAD", *excl, "--", QUOTA):
+            if QUOTA in WATCH and not mode and git("log", "--format=%h", "origin/main", "^HEAD", *excl, "--", *QUOTA_PATHS):
                 hint = ("quota-pace changed: after the merge, rerun `bash plugins/quota-pace/install.sh` (Linux)"
                         " or `install.ps1` (Windows) to update ~/.claude.")
                 note += "\n" + hint

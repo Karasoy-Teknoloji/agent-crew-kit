@@ -550,6 +550,15 @@ class QuotaAutoUpdateTest(GitFixture):
             self.assertEqual(self.head(self.clone), old)
         self.assertEqual(self.probe_calls(), [])
 
+    def test_a_change_of_the_shared_core_counts_as_a_change_of_the_install(self):
+        """The installed scripts import tools/kit_core: the direct mode checks such a commit, a copy install is told to install again."""
+        self.commit(self.origin, "core v2", files={"tools/kit_core/x.py": "1\n"})
+        self.run_hook()
+        self.assertNotEqual(self.probe_calls(), [])
+        (self.claude / "quota-pace.json").unlink()
+        self.commit(self.origin, "core v3", files={"tools/kit_core/x.py": "2\n"})
+        self.assertIn("rerun", json.dumps(self.run_hook()))
+
     def test_another_session_holding_the_lock_skips(self):
         old = self.head(self.clone)
         (self.claude / "quota-pace.lock").write_text("", encoding="utf-8")
