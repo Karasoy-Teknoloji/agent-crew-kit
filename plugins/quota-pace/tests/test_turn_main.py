@@ -10,6 +10,9 @@ import tempfile
 import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+from copy_install import copy_bin  # noqa: E402
+
 BIN = os.path.normpath(os.path.join(HERE, "..", "bin"))
 MODEL = "claude-opus-5-5"       # $4 per 1M input tokens in cost-prices.json (see platform_render.py)
 
@@ -36,11 +39,7 @@ class TurAna(unittest.TestCase):
         c = os.path.join(self.home, ".claude")
         os.makedirs(os.path.join(c, "cost"))
         os.makedirs(os.path.join(c, "bin"))
-        for f in os.listdir(BIN):
-            if f.startswith("cost"):
-                shutil.copy(os.path.join(BIN, f), os.path.join(c, "bin", f))
-        for f in ("hidden.py", "hidden_loader.py", "runlog.py"):      # a copy install ships these next to the scripts (install_common FILES)
-            shutil.copy(os.path.join(BIN, "..", "..", "..", "tools", f), os.path.join(c, "bin", f))
+        copy_bin(c)
         with open(os.path.join(c, "cost", "fx.json"), "w") as f:
             json.dump({"rate": 50.0, "t": 4102444800}, f)
         with open(os.path.join(c, "cost", "ratio.json"), "w") as f:
