@@ -110,6 +110,13 @@ class CopyInstall(unittest.TestCase):
         used = set().union(*(core_imports(os.path.join(PLUG, src)) for src, dst, _ in files if dst.endswith(".py")))
         self.assertEqual({os.path.basename(dst)[:-3] for _, dst, _ in files if "/kit_core/" in dst}, used | {"__init__"})
 
+    def test_the_update_watch_names_the_installed_core_files(self):
+        sys.path.insert(0, os.path.join(PLUG, "..", "..", "tools"))
+        self.addCleanup(sys.path.pop, 0)
+        import rules_watch
+        files = install_common.FILES + install_common.COST_FILES + install_common.LAST_WINDOW_FILES
+        self.assertEqual(sorted(rules_watch.CORE_FILES), sorted({"tools/kit_core/" + os.path.basename(dst) for _, dst, _ in files if "/kit_core/" in dst}))
+
     def test_removal_deletes_the_folder_but_never_a_file_of_the_user(self):
         root = tempfile.mkdtemp(prefix="core-folder-")
         self.addCleanup(shutil.rmtree, root, True)

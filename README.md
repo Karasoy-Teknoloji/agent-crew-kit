@@ -71,7 +71,7 @@ Edit the rule files on that branch and commit. Changes on `main` reach you only 
 
 ### Change warnings
 
-`tools/rules_watch.py` runs at session start and stays silent unless something needs attention: an imported rule file is missing, your rule files changed, or `main` has new rule commits. The hook itself never touches the network; one detached background run does the fetch, the pull with self-check and rollback, and the lost-work scan, and the next prompt shows the result. Commit text is untrusted: it is shown to you only, the model gets fixed wording. Watched paths: `RULES_WATCH_PATHS` (default `rules,plugins/quota-pace,tools/kit_core`).
+`tools/rules_watch.py` runs at session start and stays silent unless something needs attention: an imported rule file is missing, your rule files changed, or `main` has new rule commits. The hook itself never touches the network; one detached background run does the fetch, the pull with self-check and rollback, and the lost-work scan, and the next prompt shows the result. Commit text is untrusted: it is shown to you only, the model gets fixed wording. Watched paths: `RULES_WATCH_PATHS` (default `rules`, `plugins/quota-pace` and the files of `tools/kit_core` that quota-pace installs).
 
 ### Evidence hook
 
