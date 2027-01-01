@@ -45,8 +45,8 @@ CLAUDE_MD = Path.home() / ".claude" / "CLAUDE.md"
 STATE = Path.home() / ".claude" / "rules-watch.json"
 REPO = Path(__file__).resolve().parent.parent
 # The files of the shared core that a quota-pace install uses (install_common.py copies the same ones); the others concern no install.
-CORE_FILES = ["tools/kit_core/" + n for n in ("__init__.py", "cost_records.py", "cost_scan.py", "cost_tail.py", "cost_views.py", "fx.py", "line_wrap.py",
-                                              "pace_inputs.py", "pace_math.py", "transcripts.py", "usage_price.py")]
+CORE_FILES = ["tools/kit_core/" + n for n in ("__init__.py", "cost_ratio.py", "cost_records.py", "cost_scan.py", "cost_tail.py", "cost_views.py", "fx.py",
+                                              "line_wrap.py", "pace_inputs.py", "pace_math.py", "transcripts.py", "usage_price.py")]
 # Paths whose changes on main are reported; override with RULES_WATCH_PATHS="a,b".
 WATCH = [p.strip() for p in os.environ.get("RULES_WATCH_PATHS", "").split(",") if p.strip()] \
     or ["rules", "plugins/quota-pace", *CORE_FILES]

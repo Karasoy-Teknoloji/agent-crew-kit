@@ -176,6 +176,16 @@
     "tests/test_core_cost_views.py"
    ],
    "needs": []
+  },
+  "cost_ratio": {
+   "version": "1.0.0",
+   "files": [
+    "cost_ratio.py",
+    "tests/test_core_cost_ratio.py"
+   ],
+   "needs": [
+    "cost_scan"
+   ]
   }
  }
 }

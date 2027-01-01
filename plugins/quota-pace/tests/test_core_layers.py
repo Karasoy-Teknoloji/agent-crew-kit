@@ -21,6 +21,7 @@ import cost_core as CC  # noqa: E402
 import cost_fx as FX  # noqa: E402
 import cost_incremental as CI  # noqa: E402
 import cost_parse as CP  # noqa: E402
+import cost_ratio as CR  # noqa: E402
 import install_common  # noqa: E402
 import pace_forecast as PF  # noqa: E402
 
@@ -532,6 +533,47 @@ class CoreValues(unittest.TestCase):
             self.transcript("p/s1.jsonl", ("k1", "2027-01-15T07:00:00Z", "claude-a-1", 2))
             CC.scan()
         self.assertEqual((seen[0], seen[1][0][:28], len(seen)), (("x", "cost"), "could not write the cache: [", 2))
+
+
+class RatioValues(unittest.TestCase):
+    """The paths, field names and words of the plugin's ratio.json reach kit_core/cost_ratio.py. The file is on disk and cost.py and the agent rows read it."""
+    NOW = 1_800_000_000
+
+    def setUp(self):
+        self.root = tempfile.mkdtemp(prefix="core-ratio-")
+        self.addCleanup(shutil.rmtree, self.root, True)
+        at = [self.NOW - 3600 * (5 - i) for i in range(6)]
+        self.history = "".join("%d,%d,,%d\n" % (t, 4 * i, self.NOW + 86400) for i, t in enumerate(at))
+        self.files = {"p/a.jsonl": {"min": {str(t // 60): 8.0 for t in at[1:]}}}
+        for p in [mock.patch.object(CR, n, os.path.join(self.root, *f)) for n, f in (("CLAUDE", ()), ("HISTORY", ("h.csv",)), ("RATIO", ("cost", "r.json")))] + [
+                mock.patch.object(CR, "_keychain_tier", return_value=""), mock.patch.dict(os.environ, {"HOME": self.root, "USERPROFILE": self.root})]:
+            p.start()
+            self.addCleanup(p.stop)
+        os.environ.pop("CLAUDE_SHARED_PLAN", None)
+
+    def refreshed(self):
+        CR.refresh(self.files, self.NOW)
+        with open(CR.RATIO, encoding="utf-8") as f:
+            return f.read()
+
+    def test_the_result_file_keeps_its_fields(self):
+        self.assertEqual(self.refreshed(), '{"t":1800000000,"missing":"data"}')
+        with open(CR.HISTORY, "w", encoding="utf-8") as f:
+            f.write(self.history)
+        numbers = '"usd_per_pct":2.0,"n":4,"dropped":0,"step":4,"median":2.0,"window_days":7'
+        self.assertEqual(self.refreshed(), '{"t":1800000000,"missing":"plan",%s}' % numbers)
+        os.environ["CLAUDE_SHARED_PLAN"] = "200"
+        self.assertEqual(json.loads(self.refreshed()), {**json.loads("{%s}" % numbers), "t": self.NOW, "plan": 200.0, "week_usd": 200 * 12 / 52,
+                                                        "coefficient": 200 * 12 / 52 / 200})
+        with open(os.path.join(self.root, "pace-plan.json"), "w", encoding="utf-8") as f:
+            f.write('{"plan_usd_monthly": 260}')
+        self.assertEqual(self.refreshed(), '{%s,"t":1800000000,"plan":260.0,"week_usd":60.0,"coefficient":0.3}' % numbers)
+        self.assertEqual((CR.read_coefficient(self.NOW + 3 * 86400), CR.read_coefficient(self.NOW + 3 * 86400 + 1)), (0.3, None))
+
+    def test_the_paths(self):
+        code = "import sys; sys.path.insert(0, %r); import cost_ratio as c; print(c.RATIO, c.HISTORY)" % os.path.join(PLUG, "bin")
+        r = subprocess.run([sys.executable, "-I", "-c", code], capture_output=True, text=True, env={**os.environ, "CLAUDE_CONFIG_DIR": "cfg"}, timeout=60)
+        self.assertEqual(r.stdout.split(), [os.path.join("cfg", "cost", "ratio.json"), os.path.join("cfg", "pace-history.csv")], r.stderr)
 
 
 if __name__ == "__main__":

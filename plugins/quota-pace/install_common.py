@@ -70,6 +70,7 @@ COST_FILES = [
     ("../../tools/settings.py", "bin/settings.py", "both"),   # the one config-key reader of cost_share / cost_ratio / last_window
     ("../../tools/kit_core/cost_tail.py", "bin/kit_core/cost_tail.py", "both"),     # how bin/cost_incremental.py follows a transcript
     ("bin/cost_incremental.py", "bin/cost_incremental.py", "both"),
+    ("../../tools/kit_core/cost_ratio.py", "bin/kit_core/cost_ratio.py", "both"),     # the rules of bin/cost_ratio.py
     ("bin/cost_ratio.py", "bin/cost_ratio.py", "both"),
     ("../../tools/kit_core/fx.py", "bin/kit_core/fx.py", "both"),     # the rules of bin/cost_fx.py
     ("bin/cost_fx.py", "bin/cost_fx.py", "both"),
