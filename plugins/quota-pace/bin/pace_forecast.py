@@ -13,6 +13,7 @@ Model: projection = week_used + sum over the remaining days of (rate x day facto
 Active hours come from pace-plan.json, else from a finished day of the same weekday or of any day;
 the rate is % per active hour (last 24 h blended with the whole week), and the day factor is the
 measured day-to-day swing of that rate. 4000 trials give the P10/P50/P90 range; the mode has hysteresis.
+That arithmetic is tools/kit_core/pace_math.py; this file reads, writes and holds the names and values of this plugin.
 
 CLI:
   (no args)   normal run, writes pace-forecast.json, prints nothing
@@ -26,28 +27,27 @@ import csv
 import json
 import os
 import platform
-import random
 import sys
 import tempfile
 import time
 import traceback
-from collections import defaultdict
 from datetime import date, datetime, timedelta, timezone
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "..", "..", "tools"))  # repo layout: tools/hidden.py (a --copy install ships it next to this file)
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 from hidden_loader import hidden  # noqa: E402  (one hidden-launch helper)
+from kit_core import pace_math  # noqa: E402  (a --copy install has kit_core next to this file)
+from kit_core.pace_math import TEN_MIN, WEEK_SECONDS, active_hours_between, daily_rate_ratios, runout_time  # noqa: E402
 
-WEEKDAYS = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"]
-TEN_MIN = 600
-BINS_PER_HOUR = 6
-WEEK_SECONDS = 7 * 86400
+WEEKDAYS = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"]   # the keys of pace-plan.json
+DAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]   # fixed names, never the locale's %a
+IDLE_UNITS = ("h", "m")
+MODES = ("PLENTY", "NORMAL", "TIGHT")   # stored in pace.json and read by other scripts
 ACTIVITY_WINDOW_DAYS = 56  # kept even after Claude Code deletes transcripts older than 30 days
 WEEKS_KEPT = 8  # final weekly totals kept for the next week's anchor
 P90_DAYS = 2  # the P90 thresholds count only this close to the reset; before that the median decides
 LOCK_MAX_AGE_S = 120
 PEER_SYNC_S = 1800  # swap activity bins with the other machine at most every 30 minutes
-MC_TRIALS = 4000
 LOG_MAX_BYTES = 100 * 1024
 DEFAULT_TARGET = 90.0
 DEFAULT_RATE = 2.0
@@ -130,17 +130,6 @@ def parse_iso_utc(ts):
 
 def to_local(epoch):
     return datetime.fromtimestamp(epoch, tz=timezone.utc).astimezone()
-
-
-def percentile(sorted_vals, pct):
-    if not sorted_vals:
-        return 0.0
-    k = (len(sorted_vals) - 1) * (pct / 100.0)
-    f = int(k)
-    c = min(f + 1, len(sorted_vals) - 1)
-    if f == c:
-        return sorted_vals[f]
-    return sorted_vals[f] * (c - k) + sorted_vals[c] * (k - f)
 
 
 # --------------------------------------------------------------------------
@@ -419,328 +408,23 @@ def sync_peer(base_dir, now, cfg, local_bins, local_weeks):
 
 
 # --------------------------------------------------------------------------
-# rates
+# the forecast with the names and values of this plugin
 # --------------------------------------------------------------------------
 
-def active_hours_between(bins, start_epoch, end_epoch):
-    return sum(1 for b in bins if start_epoch <= b * TEN_MIN < end_epoch) / BINS_PER_HOUR
+def plan_hours(plan):
+    """What pace-plan.json says about the hours, as pace_math.project takes it (weekdays as 0 = Monday ... 6 = Sunday)."""
+    def table(key):
+        return plan[key] if isinstance(plan.get(key), dict) else {}
 
-
-def compute_rate_week(week_used_now, week_start, now, bins):
-    hours = active_hours_between(bins, week_start, now)
-    if hours >= 2.0:
-        return week_used_now / hours
-    return None
-
-
-def compute_rate_recent(history, week_resets_at, week_used_now, now, bins):
-    target_then = now - 24 * 3600
-    floor_ts = now - 36 * 3600
-    same_week = [x for x in history if x["week_resets_at"] == week_resets_at]
-    candidates = [x for x in same_week if x["ts"] >= floor_ts]
-    r_then = None
-    if candidates:
-        r_then = min(candidates, key=lambda x: abs(x["ts"] - target_then))
-    elif same_week:
-        row0 = min(same_week, key=lambda x: x["ts"])
-        if now - row0["ts"] >= 3 * 3600:
-            r_then = row0
-    if r_then is None:
-        return None
-    delta = week_used_now - r_then["week_used"]
-    hours = active_hours_between(bins, r_then["ts"], now)
-    if hours >= 1.5 and delta >= 0:
-        return delta / hours
-    return None
-
-
-def compute_rate_window(history, week_resets_at, week_used_now, now, bins, window_h):
-    """% per active hour over roughly the last window_h hours (None when too little activity)."""
-    rows = [x for x in history if x["week_resets_at"] == week_resets_at and x["ts"] <= now - window_h * 3600]
-    if not rows:
-        return None
-    r0 = max(rows, key=lambda x: x["ts"])
-    if now - r0["ts"] > 2 * window_h * 3600:
-        return None
-    hours = active_hours_between(bins, r0["ts"], now)
-    delta = week_used_now - r0["week_used"]
-    return delta / hours if hours >= 1.0 and delta >= 0 else None
-
-
-def current_stretch_start(bins, now, gap_h=3.0):
-    """Start of the work stretch going on now: back from now until a gap of gap_h hours without
-    activity (sleep, a long break). None when nothing was active within the last gap_h hours."""
-    now_bin = int(now // TEN_MIN)
-    gap_bins = int(gap_h * BINS_PER_HOUR)
-    past = sorted((b for b in bins if b <= now_bin), reverse=True)
-    if not past or now_bin - past[0] > gap_bins:
-        return None
-    start = past[0]
-    for b in past[1:]:
-        if start - b > gap_bins:
-            break
-        start = b
-    return start * TEN_MIN
-
-
-def persistence(bins, history, week_resets_at, week_used, now, rate, horizon_end=None):
-    """Near the reset the work going on now says most about the rest of the week: carry the current
-    stretch's share of active time and its recent rate forward. The weight grows from 0 a day before
-    the reset to 0.95 at the reset; with no current stretch it is 0 and the profile decides alone."""
-    horizon_h = max(((horizon_end if horizon_end is not None else week_resets_at) - now) / 3600.0, 0.0)
-    start = current_stretch_start(bins, now)
-    weight = min(0.95, max(0.0, 1.0 - horizon_h / 24.0)) if start is not None else 0.0
-    if weight == 0.0:
-        return {"weight": 0.0, "horizon_h": horizon_h, "frac": 0.0, "rate": rate}
-    look_h = min(4.0, max(0.5, (now - start) / 3600.0))
-    frac = min(1.0, active_hours_between(bins, now - look_h * 3600, now + 1) / look_h)
-    rate_short = compute_rate_window(history, week_resets_at, week_used, now, bins, max(3.0, look_h))
-    rate_p = 0.5 * rate_short + 0.5 * rate if rate_short is not None else rate
-    return {"weight": weight, "horizon_h": horizon_h, "frac": frac, "rate": rate_p}
-
-
-def daily_rate_ratios(history, bins, now):
-    """Day-to-day swing of the rate: each finished day's % per active hour divided by the mean of
-    those days. Compares the last history row of a day with the previous such row of the same week."""
-    today = to_local(now).date()
-    day_end = {}
-    for row in history:  # sorted by ts, so the last row of a day wins
-        d = to_local(row["ts"]).date()
-        if d < today:
-            day_end[(row["week_resets_at"], d)] = row
-    ends = sorted(day_end.values(), key=lambda x: x["ts"])
-    rates = []
-    for prev, cur in zip(ends, ends[1:]):
-        if prev["week_resets_at"] != cur["week_resets_at"]:
-            continue
-        hours = active_hours_between(bins, prev["ts"], cur["ts"])
-        delta = cur["week_used"] - prev["week_used"]
-        if hours >= 2.0 and delta >= 0:
-            rates.append(delta / hours)
-    if len(rates) < 4:
-        return []
-    mean = sum(rates) / len(rates)
-    return [x / mean for x in rates] if mean > 0 else []
-
-
-# --------------------------------------------------------------------------
-# daily profile
-# --------------------------------------------------------------------------
-
-def build_daily_profile(bins, now):
-    today_local = to_local(now).date()
-    bins_by_date = defaultdict(set)
-    for b in bins:
-        d = to_local(b * TEN_MIN).date()
-        if d < today_local:
-            bins_by_date[d].add(b)
-
-    # The oldest day in the window is cut short (by the retention cutoff, or where the data starts),
-    # so it would look like a short work day: leave it out once there are other days
-    if len(bins_by_date) >= 3:
-        del bins_by_date[min(bins_by_date.keys())]
-
-    if bins_by_date:
-        first_date = min(bins_by_date.keys())
-        last_date = today_local - timedelta(days=1)
-        n_days = max((last_date - first_date).days + 1, 0)
-        all_dates = [first_date + timedelta(days=i) for i in range(n_days)]
-    else:
-        all_dates = []
-
-    daily_hours_by_date = {d: len(bins_by_date.get(d, ())) / BINS_PER_HOUR for d in all_dates}
-
-    samples_by_weekday = defaultdict(list)
-    date_count_by_weekday = defaultdict(int)
-    for d in all_dates:
-        wd = WEEKDAYS[d.weekday()]
-        samples_by_weekday[wd].append(daily_hours_by_date[d])
-        date_count_by_weekday[wd] += 1
-
-    hour_bins_by_weekday = defaultdict(lambda: [0] * 24)
-    hour_bins_all = [0] * 24
-    for d, bset in bins_by_date.items():
-        wd = WEEKDAYS[d.weekday()]
-        for b in bset:
-            hr = to_local(b * TEN_MIN).hour
-            hour_bins_by_weekday[wd][hr] += 1
-            hour_bins_all[hr] += 1
-
-    def hour_share_for(wd):
-        counts = hour_bins_by_weekday.get(wd, [0] * 24)
-        if date_count_by_weekday.get(wd, 0) >= 3 and sum(counts) > 0:
-            use = counts
-        else:
-            use = hour_bins_all
-        total = sum(use)
-        if total <= 0:
-            return [1.0 / 24.0] * 24
-        return [c / total for c in use]
-
-    all_daily_values = list(daily_hours_by_date.values())
-    return samples_by_weekday, hour_share_for, all_daily_values, len(bins_by_date)
-
-
-def share_in_range(hour_share, start_dt, end_dt):
-    total = 0.0
-    day = start_dt.date()
-    tz = start_dt.tzinfo
-    for h in range(24):
-        b_start = datetime(day.year, day.month, day.day, h, tzinfo=tz)
-        b_end = b_start + timedelta(hours=1)
-        ov_start = max(b_start, start_dt)
-        ov_end = min(b_end, end_dt)
-        overlap = (ov_end - ov_start).total_seconds()
-        if overlap > 0:
-            total += hour_share[h] * (overlap / 3600.0)
-    return total
-
-
-def daily_hours_resolved(date_d, wd, plan, samples_by_weekday, all_daily_values):
-    dates_map = plan.get("dates") if isinstance(plan.get("dates"), dict) else {}
-    date_str = date_d.isoformat()
-    if date_str in dates_map:
-        return as_float(dates_map[date_str], 6.0), "plan_date"
-    hpw = plan.get("hours_per_weekday") if isinstance(plan.get("hours_per_weekday"), dict) else {}
-    if wd in hpw:
-        return as_float(hpw[wd], 6.0), "plan_weekday"
-    samples = samples_by_weekday.get(wd) or []
-    if samples:
-        return sum(samples) / len(samples), "weekday_mean"
-    if all_daily_values:
-        return sum(all_daily_values) / len(all_daily_values), "overall_mean"
-    return 6.0, "default"
-
-
-# --------------------------------------------------------------------------
-# remaining segments + Monte Carlo
-# --------------------------------------------------------------------------
-
-def build_segments(now_local, reset_local):
-    tz = now_local.tzinfo
-    today = now_local.date()
-    reset_date = reset_local.date()
-    segs = []
-    if reset_date == today:
-        segs.append((today, now_local, reset_local))
-    else:
-        next_midnight = datetime(today.year, today.month, today.day, tzinfo=tz) + timedelta(days=1)
-        segs.append((today, now_local, next_midnight))
-        d = today + timedelta(days=1)
-        while d < reset_date:
-            start = datetime(d.year, d.month, d.day, tzinfo=tz)
-            segs.append((d, start, start + timedelta(days=1)))
-            d += timedelta(days=1)
-        r_start = datetime(reset_date.year, reset_date.month, reset_date.day, tzinfo=tz)
-        segs.append((reset_date, r_start, reset_local))
-    return segs
-
-
-def monte_carlo(week_used, rate, rate_source, resolved_segments, samples_by_weekday, all_daily_values,
-                day_ratios, now, today_obs=None, persist=None, anchor=None, n=MC_TRIALS):
-    # today_obs = (date, active hours worked so far today, share of a typical day already gone)
-    today_date, today_worked, today_gone = today_obs or (None, 0.0, 0.0)
-    rng = random.Random(int(now // TEN_MIN))
-    totals = []
-    hours_sums = []
-    # Rate = measured average x a per-trial factor for the error in that average
-    #        x a per-day factor for how far one day's pace strays from it (measured once enough days exist)
-    est_lo, est_hi = (0.6, 1.4) if rate_source in ("prior", "default") else (0.85, 1.15)
-    pool = all_daily_values if len(all_daily_values) >= 3 else []
-    for _ in range(n):
-        trial_rate = rate * rng.uniform(est_lo, est_hi)
-        total = week_used
-        total_hours = 0.0
-        for date_d, share, base_hours, source, wd, prior_f, wall_h in resolved_segments:
-            if source in ("plan_date", "plan_weekday"):
-                if base_hours == 0:
-                    h = 0.0
-                else:
-                    h = base_hours * share * rng.uniform(0.85, 1.15)
-            else:
-                # A finished day of the same weekday, shrunk toward all days (scaled by the weekday prior)
-                # while that weekday has few samples of its own
-                samples = samples_by_weekday.get(wd) or []
-                if pool and rng.random() >= len(samples) / (len(samples) + 2.0):
-                    h = rng.choice(pool) * prior_f * share
-                elif len(samples) >= 2 or (samples and pool):
-                    h = rng.choice(samples) * share
-                else:
-                    h = base_hours * share * rng.uniform(0.5, 1.5)
-                if date_d == today_date and today_gone >= 0.05:
-                    # Today's own pace so far, trusted more the more of the day is gone
-                    w = min(0.9, 2.0 * today_gone)
-                    h = w * (today_worked / today_gone) * share + (1.0 - w) * h
-            h = min(h, wall_h)  # never more active hours than clock hours left in the segment
-            day_factor = rng.choice(day_ratios) if day_ratios else rng.uniform(0.4, 1.6)
-            total += trial_rate * day_factor * h
-            total_hours += h
-        if persist and persist["weight"] > 0:
-            # blend with the current stretch carried forward to the reset
-            wp = persist["weight"]
-            h_p = min(persist["horizon_h"], persist["frac"] * rng.uniform(0.75, 1.25) * persist["horizon_h"])
-            gain_p = persist["rate"] * rng.uniform(0.85, 1.15) * h_p
-            total = week_used + wp * gain_p + (1.0 - wp) * (total - week_used)
-            total_hours = wp * h_p + (1.0 - wp) * total_hours
-        if anchor:
-            # same use as last week over the part of the week still ahead, weighted by that part
-            a_total, wa, a_hours = anchor
-            gain_a = a_total * wa * rng.uniform(0.85, 1.15)
-            total = week_used + wa * gain_a + (1.0 - wa) * (total - week_used)
-            total_hours = wa * a_hours * wa + (1.0 - wa) * total_hours
-        totals.append(total)
-        hours_sums.append(total_hours)
-    totals.sort()
-    p10 = round(percentile(totals, 10), 1)
-    p50 = round(percentile(totals, 50), 1)
-    p90 = round(percentile(totals, 90), 1)
-    active_hours_left = sum(hours_sums) / len(hours_sums) if hours_sums else 0.0
-    return p10, p50, p90, active_hours_left
-
-
-DAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]   # fixed names, never the locale's %a
-
-
-def runout_time(now, reset, used, p50, day_hours, hour_share_for, persist_weight):
-    """When the median forecast reaches 100%: its gain is spread over the time left the way work is
-    expected to fall (learned hours of the day), blended with the current stretch going on evenly."""
-    if p50 < 100.0:
-        return None
-    if used >= 100.0 or p50 <= used:
-        return now
-    steps = []
-    t = float(now)
-    while t < reset:
-        lt = to_local(t)
-        steps.append((t, day_hours.get(lt.date(), 0.0) * hour_share_for(WEEKDAYS[lt.weekday()])[lt.hour]))
-        t += TEN_MIN
-    if not steps:
-        return None
-    total_p = sum(w for _, w in steps)
-    wp = persist_weight if total_p > 0 else 1.0
-    need = (100.0 - used) / (p50 - used)
-    cum = 0.0
-    for t, w in steps:
-        step = (1.0 - wp) * (w / total_p if total_p > 0 else 0.0) + wp / len(steps)
-        if step > 0 and cum + step >= need:
-            return min(reset, t + TEN_MIN * (need - cum) / step)
-        cum += step
-    return reset
+    def weekdays(key, default):
+        return {i: as_float(table(key)[name], default) for i, name in enumerate(WEEKDAYS) if name in table(key)}
+    return {"dates": {d: as_float(h, pace_math.DAY_HOURS) for d, h in table("dates").items()},
+            "weekday_hours": weekdays("hours_per_weekday", pace_math.DAY_HOURS), "weekday_prior": weekdays("weekday_prior", 1.0)}
 
 
 def runout_fields(runout, reset, now_local):
-    if runout is None:
-        return {"runout_at": None, "idle_min": None, "runout_label": None, "idle_label": None}
-    idle = max(0, int(round((reset - runout) / 60.0)))
-    lt = to_local(runout)
-    label = lt.strftime("%H:%M") if lt.date() == now_local.date() else "%s %s" % (DAYS[lt.weekday()], lt.strftime("%H:%M"))
-    idle_label = "%dm" % idle if idle < 60 else ("%dh" % (idle // 60) + ("%dm" % (idle % 60) if idle % 60 else ""))
-    return {"runout_at": int(runout), "idle_min": idle, "runout_label": label, "idle_label": idle_label}
+    return pace_math.runout_fields(runout, reset, now_local, to_local, DAYS, IDLE_UNITS)
 
-
-# --------------------------------------------------------------------------
-# mode / hysteresis
-# --------------------------------------------------------------------------
 
 def decide_mode(prev_mode, p50, p90, use_p90=True, goal=DEFAULT_TARGET_PERCENT):
     """The mode comes from the WEEKLY forecast only (rules/WORKING-RULES.md); the 5-hour window is shown separately and never enters it
@@ -749,29 +433,7 @@ def decide_mode(prev_mode, p50, p90, use_p90=True, goal=DEFAULT_TARGET_PERCENT):
     can still be corrected, since the forecast is redone every 10 minutes.
     goal = the weekly % to be at the target (target_percent, 100 = the old thresholds): every percent threshold of the forecast
     (80/85/95/100/105/110) is scaled by goal/100, so a 90% goal shifts PLENTY/NORMAL/TIGHT to 72/76.5/85.5/90/94.5/99."""
-    k = goal / 100.0
-    T = lambda x: round(x * k, 4)          # a scaled threshold
-    g = lambda x: "%g" % T(x)              # ... as printed in a reason
-    if not use_p90:
-        if prev_mode == "PLENTY" and p50 < T(85):
-            return "PLENTY", "PLENTY held: p50 %.1f<%s (median only this early)" % (p50, g(85))
-        # this early the median is mostly last week's total: ~the goal means "on track", so TIGHT needs a clear overshoot
-        if prev_mode == "TIGHT" and p50 > T(100):
-            return "TIGHT", "TIGHT held: p50 %.1f>%s (median only this early)" % (p50, g(100))
-        if p50 > T(105):
-            return "TIGHT", "p50 %.1f>%s (median only this early)" % (p50, g(105))
-        if p50 < T(80):
-            return "PLENTY", "p50 %.1f<%s (median only this early)" % (p50, g(80))
-        return "NORMAL", "p50 %.1f in normal range (median only this early)" % p50
-    if prev_mode == "PLENTY" and (p50 < T(85) and p90 < T(105)):
-        return "PLENTY", "PLENTY held: p50 %.1f<%s, p90 %.1f<%s" % (p50, g(85), p90, g(105))
-    if prev_mode == "TIGHT" and (p50 > T(95) or p90 > T(105)):
-        return "TIGHT", "TIGHT held: p50 %.1f>%s or p90 %.1f>%s" % (p50, g(95), p90, g(105))
-    if p50 > T(100) or p90 > T(110):
-        return "TIGHT", "p50 %.1f>%s or p90 %.1f>%s" % (p50, g(100), p90, g(110))
-    if p50 < T(80) and p90 < T(100):
-        return "PLENTY", "p50 %.1f<%s and p90 %.1f<%s" % (p50, g(80), p90, g(100))
-    return "NORMAL", "p50 %.1f, p90 %.1f in normal range" % (p50, p90)
+    return pace_math.decide_mode(MODES, prev_mode, p50, p90, use_p90, goal)
 
 
 # --------------------------------------------------------------------------
@@ -827,27 +489,9 @@ def compute_forecast(base_dir, now=None):
 
     # ---- rates (needed in both branches) ----
     week_start = week_resets_at - WEEK_SECONDS
-    rate_week = compute_rate_week(week_used, week_start, now, bins)
-    rate_recent = compute_rate_recent(history, week_resets_at, week_used, now, bins)
-
-    if rate_recent is not None and rate_week is not None:
-        rate = 0.6 * rate_recent + 0.4 * rate_week
-        rate_source = "blend"
-    elif rate_recent is not None:
-        rate = rate_recent
-        rate_source = "recent"
-    elif rate_week is not None:
-        rate = rate_week
-        rate_source = "week"
-    elif last_rate is not None:
-        rate = last_rate
-        rate_source = "last_week"
-    elif prev_prior_rate is not None:
-        rate = as_float(prev_prior_rate, default_rate)
-        rate_source = "prior"
-    else:
-        rate = default_rate
-        rate_source = "default"
+    rates = pace_math.choose_rate(history, week_resets_at, week_used, week_start, now, bins, last_week=last_rate,
+                                  prior=None if prev_prior_rate is None else as_float(prev_prior_rate, default_rate), default=default_rate)
+    rate, rate_source, rate_recent, rate_week = rates["rate"], rates["source"], rates["recent"], rates["week"]
 
     prior_rate_out = rate if rate_source in ("blend", "recent", "week", "last_week") else prev_prior_rate
 
@@ -901,61 +545,23 @@ def compute_forecast(base_dir, now=None):
             "data": data_section,
         }
 
-    # ---- daily profile + remaining segments ----
-    samples_by_weekday, hour_share_for, all_daily_values, _n = build_daily_profile(bins, now)
-
-    now_local = to_local(now)
-    target_local = to_local(target_at)
-    raw_segments = build_segments(now_local, target_local)
-
-    # weekday_prior: the share of a normal day assumed for a weekday until it has days of its own
-    wd_prior = plan.get("weekday_prior") if isinstance(plan.get("weekday_prior"), dict) else {}
-    resolved_segments = []
-    for date_d, start_dt, end_dt in raw_segments:
-        wd = WEEKDAYS[date_d.weekday()]
-        share = share_in_range(hour_share_for(wd), start_dt, end_dt)
-        base_hours, source = daily_hours_resolved(date_d, wd, plan, samples_by_weekday, all_daily_values)
-        prior_f = as_float(wd_prior.get(wd), 1.0)
-        if source in ("overall_mean", "default"):
-            base_hours *= prior_f
-        wall_h = (end_dt - start_dt).total_seconds() / 3600.0
-        resolved_segments.append((date_d, share, base_hours, source, wd, prior_f, wall_h))
-
-    today = now_local.date()
-    midnight = datetime(today.year, today.month, today.day, tzinfo=now_local.tzinfo)
-    today_obs = (today, active_hours_between(bins, midnight.timestamp(), now),
-                 share_in_range(hour_share_for(WEEKDAYS[today.weekday()]), midnight, now_local))
-
-    day_ratios = daily_rate_ratios(history, bins, now)
-    persist = persistence(bins, history, week_resets_at, week_used, now, rate, horizon_end=target_at)
-    # early in the week the forecast leans on last week's total, fading out as the week goes by
-    anchor = None
+    f = pace_math.project(now, target_at, week_resets_at, week_used, rate, rate_source, history, bins, to_local,
+                          last_week=(last_total, last_hours) if last_total else None, **plan_hours(plan))
+    p10, p50, p90, active_hours_left = f["p10"], f["p50"], f["p90"], f["active_hours_left"]
     if last_total:
-        left_share = min(1.0, max(0.0, (target_at - now) / WEEK_SECONDS))
-        anchor = (last_total, left_share, last_hours)
         data_section["last_week_used"] = r(last_total, 1)
-        data_section["anchor_weight"] = round(left_share, 2)
-    data_section["pool_days"] = len(all_daily_values)
-    data_section["rate_days"] = len(day_ratios)
-    p10, p50, p90, active_hours_left = monte_carlo(
-        week_used, rate, rate_source, resolved_segments, samples_by_weekday, all_daily_values, day_ratios, now,
-        today_obs, persist, anchor
-    )
-    data_section["persist_weight"] = round(persist["weight"], 2)
-    data_section["persist_frac"] = round(persist["frac"], 2)
-    data_section["today_worked_h"] = round(today_obs[1], 1)
+        data_section["anchor_weight"] = round(f["anchor_weight"], 2)
+    data_section["pool_days"] = f["pool_days"]
+    data_section["rate_days"] = f["rate_days"]
+    data_section["persist_weight"] = round(f["persist_weight"], 2)
+    data_section["persist_frac"] = round(f["persist_frac"], 2)
+    data_section["today_worked_h"] = round(f["today_worked_h"], 1)
 
     need_rate = (target - week_used) / active_hours_left if active_hours_left >= 0.25 else None
 
     mode, reason = decide_mode(prev_mode, p50, p90,
                                use_p90=(target_at - now) <= P90_DAYS * 86400, goal=goal)
     mode_since = prev_mode_since if (mode == prev_mode and prev_mode_since is not None) else now
-
-    # past 100%: when the limit runs out and how long it stays empty before the reset
-    day_hours = {}
-    for date_d, _share, base_hours, _source, _wd, _pf, _wall in resolved_segments:
-        day_hours[date_d] = base_hours
-    runout = runout_time(now, target_at, week_used, p50, day_hours, hour_share_for, persist["weight"])
 
     return {
         "updated": int(now),
@@ -971,7 +577,7 @@ def compute_forecast(base_dir, now=None):
         "target": target, "target_percent": goal,
         "mode": mode, "mode_since": int(mode_since), "mode_reason": reason,
         "prior_rate": r(prior_rate_out, 4),
-        **runout_fields(runout, week_resets_at, now_local),
+        **runout_fields(f["runout"], week_resets_at, to_local(now)),   # past 100%: when the limit runs out and how long it stays empty
         "data": data_section,
     }
 
@@ -1216,9 +822,9 @@ def _case_k():
     now = _local_epoch(day.year, day.month, day.day, 19, 0, 0)
     reset = _local_epoch(day.year, day.month, day.day, 21, 0, 0)
     flat = lambda wd: [1.0 / 24.0] * 24
-    even = runout_time(now, reset, 86.0, 102.0, {day: 10.0}, flat, 1.0)  # 14/16 of 2 h -> 20:45
-    under = runout_time(now, reset, 86.0, 99.0, {day: 10.0}, flat, 1.0)
-    over = runout_time(now, reset, 100.5, 104.0, {day: 10.0}, flat, 0.5)
+    even = runout_time(now, reset, 86.0, 102.0, {day: 10.0}, flat, 1.0, to_local)  # 14/16 of 2 h -> 20:45
+    under = runout_time(now, reset, 86.0, 99.0, {day: 10.0}, flat, 1.0, to_local)
+    over = runout_time(now, reset, 100.5, 104.0, {day: 10.0}, flat, 0.5, to_local)
     f = runout_fields(even, reset, to_local(now))
     tomorrow = runout_fields(now + 86400 + 3600, now + 86400 + 3600 + 5400, to_local(now))
     ok = (abs(even - (now + 105 * 60)) < 1 and under is None and over == now
@@ -1273,7 +879,7 @@ def _case_h():
         used += (5.0, 10.0, 15.0)[i % 3]
         history.append({"ts": int(_local_epoch(d.year, d.month, d.day, 20, 0, 0)), "week_used": used,
                         "five_hour_used": 0.0, "week_resets_at": int(reset), "five_hour_resets_at": None})
-    ratios = daily_rate_ratios(history, set(bins), now)
+    ratios = daily_rate_ratios(history, set(bins), now, to_local)
     ok = len(ratios) == 5 and abs(sum(ratios) / len(ratios) - 1.0) < 1e-9 and max(ratios) > 1.3
     return ok, "" if ok else "ratios=%r" % (ratios,)
 

@@ -2,16 +2,21 @@
 What the modules themselves do is tested in tools/kit_core/tests.
 Run: python3 -I -m unittest discover -s plugins/quota-pace/tests -p 'test_core_layers.py'"""
 import ast
+import json
 import os
 import shutil
+import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 PLUG = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 sys.path[:0] = [PLUG, os.path.join(PLUG, "bin")]
 import install_common  # noqa: E402
+import pace_forecast as PF  # noqa: E402
 
 
 def core_imports(path):
@@ -28,6 +33,44 @@ def core_imports(path):
 
 
 class CopyInstall(unittest.TestCase):
+    def copy(self):
+        """The bin folder of a copy install, from the installer's own lists, in a scratch home."""
+        root = tempfile.mkdtemp(prefix="core-copy-")
+        self.addCleanup(shutil.rmtree, root, True)
+        claude = os.path.join(root, ".claude")
+        for src, dst, _ in install_common.FILES + install_common.COST_FILES:
+            if dst.startswith("bin/"):
+                os.makedirs(os.path.dirname(os.path.join(claude, dst)), exist_ok=True)
+                shutil.copy(os.path.join(PLUG, src), os.path.join(claude, dst))
+        return claude
+
+    def run_copy(self, claude, *args):
+        home = os.path.dirname(claude)
+        env = {k: v for k, v in os.environ.items() if k not in ("CLAUDE_CONFIG_DIR", "COST_PRICES", "PACE_TARGET_HOURS", "PACE_TARGET_PERCENT")}
+        r = subprocess.run([sys.executable, *args], capture_output=True, text=True, encoding="utf-8", cwd=home, timeout=60,
+                           env={**env, "HOME": home, "USERPROFILE": home})
+        self.assertEqual((r.returncode, r.stderr), (0, ""))
+        return r.stdout
+
+    def test_a_copied_layer_takes_the_copied_modules(self):
+        claude = self.copy()
+        folder = os.path.join(claude, "bin")
+        for name in sorted(n for n in os.listdir(folder) if n.endswith(".py") and core_imports(os.path.join(folder, n))):
+            code = ("import sys; sys.path.insert(0, %r); import %s\n"
+                    "print(*(m.__file__ for n, m in sys.modules.items() if n.startswith('kit_core.')), sep='\\n')" % (folder, name[:-3]))
+            for flag in ("-I", "-E"):
+                with self.subTest(file=name, flag=flag):
+                    found = self.run_copy(claude, flag, "-c", code).split("\n")[:-1]
+                    self.assertTrue(found)
+                    self.assertEqual([p for p in found if not os.path.samefile(os.path.dirname(p), os.path.join(folder, "kit_core"))], [])
+
+    def test_the_copied_forecast_runs(self):
+        claude = self.copy()
+        now = int(time.time())
+        PF._write_pace(claude, 40.0, 10.0, now + 3 * 86400, now)
+        d = json.loads(self.run_copy(claude, os.path.join(claude, "bin", "pace_forecast.py"), "--print"))
+        self.assertEqual((d["week_used"], d["rate"], d["rate_source"], d["target_hours"]), (40.0, 2.0, "default", 5.0))
+
     def test_a_core_module_is_written_above_the_file_that_imports_it(self):
         lists = {"--free": install_common.FILES, "default": install_common.FILES + install_common.COST_FILES,
                  "--last-window": install_common.FILES + install_common.COST_FILES + install_common.LAST_WINDOW_FILES}
@@ -63,6 +106,32 @@ class CopyInstall(unittest.TestCase):
         (folder / "own.txt").unlink()
         install_common.clean_core_folder(Path(root), "")
         self.assertFalse(folder.exists())
+
+
+class ForecastValues(unittest.TestCase):
+    """The names and values of the plugin reach kit_core/pace_math.py."""
+
+    def test_mode_names(self):
+        self.assertEqual([PF.decide_mode(None, p, p)[0] for p in (50, 90, 130)], ["PLENTY", "NORMAL", "TIGHT"])
+        self.assertEqual(PF.decide_mode("PLENTY", 82.0, 90.0), ("PLENTY", "PLENTY held: p50 82.0<85, p90 90.0<105"))
+
+    def test_day_names_and_units_of_the_idle_label(self):
+        now = time.mktime((2027, 1, 3, 19, 0, 0, 0, 0, -1))                   # a Sunday
+        for day, name in enumerate(("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"), 1):
+            runout = now + day * 86400
+            f = PF.runout_fields(runout, runout + 5400, PF.to_local(now))
+            self.assertEqual((f["runout_label"], f["idle_label"]), (name + " 19:00", "1h30m"))
+
+    def test_the_plan_reaches_the_forecast_by_weekday(self):
+        self.assertEqual(PF.plan_hours({"hours_per_weekday": {"sun": 0, "mon": "x", "Sunday": 3}, "weekday_prior": {"sat": 0.3, "tue": None},
+                                        "dates": {"2027-01-03": "2"}}),
+                         {"dates": {"2027-01-03": 2.0}, "weekday_hours": {0: 6.0, 6: 0.0}, "weekday_prior": {1: 1.0, 5: 0.3}})
+        self.assertEqual(PF.plan_hours({"dates": [1]}), {"dates": {}, "weekday_hours": {}, "weekday_prior": {}})
+
+    def test_the_built_in_selftest_passes(self):
+        keep = {k: v for k, v in os.environ.items() if k not in ("PACE_TARGET_HOURS", "PACE_TARGET_PERCENT")}
+        with mock.patch.dict(os.environ, keep, clear=True), mock.patch("builtins.print") as out:
+            self.assertTrue(PF.run_selftest(), out.call_args_list)
 
 
 if __name__ == "__main__":
