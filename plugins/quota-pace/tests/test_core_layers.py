@@ -18,9 +18,12 @@ PLUG = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)),
 sys.path[:0] = [PLUG, os.path.join(PLUG, "bin"), os.path.join(PLUG, "tests")]
 from copy_install import copy_bin  # noqa: E402
 import cost_core as CC  # noqa: E402
+import cost_efficiency as CE  # noqa: E402
 import cost_fx as FX  # noqa: E402
 import cost_incremental as CI  # noqa: E402
 import cost_parse as CP  # noqa: E402
+import cost_ratio as CR  # noqa: E402
+import cost_share as CS  # noqa: E402
 import install_common  # noqa: E402
 import pace_forecast as PF  # noqa: E402
 
@@ -461,8 +464,10 @@ class CoreValues(unittest.TestCase):
         with open(price, "w", encoding="utf-8") as f:
             json.dump({"models": {"claude-a": {"in": 1e6, "out": 0, "read": 0}}}, f)
         out = os.path.join(self.root, "cost")
+        zone = datetime.timezone(datetime.timedelta(hours=3))   # the texts below are in this zone; another test file of the same process may have set $COST_TZ before the import
         for p in [mock.patch.object(CP, "PROJ", os.path.join(self.root, "projects")), mock.patch.object(CP, "PRICE_PACKAGE", price), mock.patch.object(CP, "PRICE_LOCAL", price + "x"),
-                  mock.patch("time.time", return_value=now), mock.patch("datetime.datetime", Fixed), mock.patch.dict(os.environ)] + [
+                  mock.patch("time.time", return_value=now), mock.patch("datetime.datetime", Fixed), mock.patch.dict(os.environ),
+                  mock.patch.object(CC, "TZ", zone), mock.patch.object(CC, "TZ_NAME", "Europe/Istanbul"), mock.patch.object(CC, "local_day", CC.cost_scan.day_of(zone))] + [
                       mock.patch.object(CC, n, os.path.join(out, f)) for n, f in (("DAILY", "daily"), ("HOURLY", "hourly"), ("CACHE", "cache"), ("STATUS", "status"))]:
             p.start()
             self.addCleanup(p.stop)
@@ -501,6 +506,12 @@ class CoreValues(unittest.TestCase):
             with self.subTest(part=part):
                 self.assertEqual(json.dumps(got[part]), json.dumps(want))      # the order of the fields too
 
+    def test_the_default_time_zone(self):
+        code = "import sys; sys.path.insert(0, %r); import cost_core as c; print(c.TZ_NAME)" % os.path.join(PLUG, "bin")
+        env = {k: v for k, v in os.environ.items() if k != "COST_TZ"}
+        r = subprocess.run([sys.executable, "-I", "-c", code], capture_output=True, text=True, env=env, timeout=60)
+        self.assertEqual(r.stdout.strip(), "Europe/Istanbul", r.stderr)
+
     def test_the_words_of_the_views(self):
         days = {"2027-01-%02d" % d: {"usd": 1.0, "n": 1} for d in range(4, 16)}
         V = CC.every_data(days, "2027-01-15")
@@ -532,6 +543,134 @@ class CoreValues(unittest.TestCase):
             self.transcript("p/s1.jsonl", ("k1", "2027-01-15T07:00:00Z", "claude-a-1", 2))
             CC.scan()
         self.assertEqual((seen[0], seen[1][0][:28], len(seen)), (("x", "cost"), "could not write the cache: [", 2))
+
+
+class RatioValues(unittest.TestCase):
+    """The paths, field names and words of the plugin's ratio.json reach kit_core/cost_ratio.py. The file is on disk and cost.py and the agent rows read it."""
+    NOW = 1_800_000_000
+
+    def setUp(self):
+        self.root = tempfile.mkdtemp(prefix="core-ratio-")
+        self.addCleanup(shutil.rmtree, self.root, True)
+        at = [self.NOW - 3600 * (5 - i) for i in range(6)]
+        self.history = "".join("%d,%d,,%d\n" % (t, 4 * i, self.NOW + 86400) for i, t in enumerate(at))
+        self.files = {"p/a.jsonl": {"min": {str(t // 60): 8.0 for t in at[1:]}}}
+        for p in [mock.patch.object(CR, n, os.path.join(self.root, *f)) for n, f in (("CLAUDE", ()), ("HISTORY", ("h.csv",)), ("RATIO", ("cost", "r.json")))] + [
+                mock.patch.object(CR, "_keychain_tier", return_value=""), mock.patch.dict(os.environ, {"HOME": self.root, "USERPROFILE": self.root})]:
+            p.start()
+            self.addCleanup(p.stop)
+        os.environ.pop("CLAUDE_SHARED_PLAN", None)
+
+    def refreshed(self):
+        CR.refresh(self.files, self.NOW)
+        with open(CR.RATIO, encoding="utf-8") as f:
+            return f.read()
+
+    def test_the_result_file_keeps_its_fields(self):
+        self.assertEqual(self.refreshed(), '{"t":1800000000,"missing":"data"}')
+        with open(CR.HISTORY, "w", encoding="utf-8") as f:
+            f.write(self.history)
+        numbers = '"usd_per_pct":2.0,"n":4,"dropped":0,"step":4,"median":2.0,"window_days":7'
+        self.assertEqual(self.refreshed(), '{"t":1800000000,"missing":"plan",%s}' % numbers)
+        os.environ["CLAUDE_SHARED_PLAN"] = "200"
+        self.assertEqual(json.loads(self.refreshed()), {**json.loads("{%s}" % numbers), "t": self.NOW, "plan": 200.0, "week_usd": 200 * 12 / 52,
+                                                        "coefficient": 200 * 12 / 52 / 200})
+        with open(os.path.join(self.root, "pace-plan.json"), "w", encoding="utf-8") as f:
+            f.write('{"plan_usd_monthly": 260}')
+        self.assertEqual(self.refreshed(), '{%s,"t":1800000000,"plan":260.0,"week_usd":60.0,"coefficient":0.3}' % numbers)
+        self.assertEqual((CR.read_coefficient(self.NOW + 3 * 86400), CR.read_coefficient(self.NOW + 3 * 86400 + 1)), (0.3, None))
+
+    def test_the_paths(self):
+        code = "import sys; sys.path.insert(0, %r); import cost_ratio as c; print(c.RATIO, c.HISTORY)" % os.path.join(PLUG, "bin")
+        r = subprocess.run([sys.executable, "-I", "-c", code], capture_output=True, text=True, env={**os.environ, "CLAUDE_CONFIG_DIR": "cfg"}, timeout=60)
+        self.assertEqual(r.stdout.split(), [os.path.join("cfg", "cost", "ratio.json"), os.path.join("cfg", "pace-history.csv")], r.stderr)
+
+
+class EfficiencyValues(unittest.TestCase):
+    """The field names, words and version of the weekly files reach kit_core/cost_efficiency.py: the files of all machines are read by all of them."""
+
+    def test_a_summary_and_its_text(self):
+        figures = {"usd_total": 2.0, "tl": 80.0, "quota_share_tl": 1.0, "week_percent": 0.5, "in": 3}
+        report = {"fx_rate": 40.0, "projects": [{"project": None, "jobs": [dict(figures, session="s1")]}], "sessions": [dict(figures, session="s1"), dict(figures, session="s2")]}
+        got = CE.build_summary(report, "A", "2026-11-04", 3)
+        one = '{"tok": {"in": %d, "out": 0, "cr": 0, "cw5": 0, "cw1h": 0}, "usd": %s, "tl_api": %s, "tl_subscription": %s, "quota_percent": %s}'
+        self.assertEqual(json.dumps(got), '{"version": 1, "person": "A", "week": "2026-W45", "start": "2026-11-02", "end": "2026-11-08", "fx_rate": 40.0, "done": 3, "total": %s, "projects": {"unknown": %s, "main-session": %s}}'
+                         % (one % (9, 4.0, 160.0, 2.0, 1.0), one % (6, 2.0, 80.0, 1.0, 0.5), one % (3, 2.0, 80.0, 1.0, 0.5)))
+        self.assertEqual(CE.efficiency_rank({"A": got}, "2026-11-04"), [("A", 160 / 3)])
+        self.assertEqual(CE.efficiency_key({"A": got}, "2026-11-04"), [("A", 3, 0)])
+        self.assertEqual(CE.project_distribution(got), "unknown 50% · main-session 50%")
+
+    def test_the_count_comes_from_the_done_column_and_is_kept(self):
+        done = {"fields": {"Status": {"options": {"Done": "x"}}}}
+        board = mock.Mock(MIN_GQL=50, norm_name=str.lower)
+        board.load_ids.return_value = {"boards": {"12": done, "47": done, "3": {"fields": {}}}}
+        board.rates.return_value = ({"remaining": 50}, None)
+        board.list_items.side_effect = lambda ids, k, status: [{"assignees": ["a"], "status_at": "2026-11-04T10:00:00Z", "url": k + status}]
+        with tempfile.TemporaryDirectory() as root, mock.patch.object(CE, "_cache_path", return_value=os.path.join(root, "d.json")), \
+                mock.patch.object(CE, "_tools_module", return_value=board), mock.patch.object(CE, "SEPARATE_BOARDS", ("47",)), mock.patch.object(CE, "_log") as log:
+            self.assertEqual([CE.done_count("A", "2026-11-04", t) for t in (1000, 1000 + 6 * 3600 - 1)], [1, 1])
+            self.assertEqual([c.args[1:] for c in board.list_items.call_args_list], [("12", "Done")])
+            board.rates.return_value = ({"remaining": 49}, None)
+            self.assertIsNone(CE.done_count("A", "2026-11-04", 1000 + 6 * 3600))
+            self.assertEqual(log.call_args.args, ("no finished count: RuntimeError: GraphQL budget low (49)",))
+
+
+class RankingValues(unittest.TestCase):
+    """The field names, words, titles and number format of the daily row reach kit_core/ranking.py: the files of all machines are read by all of them."""
+    NUMBERS = {"d24": 1, "d7": 20, "d30": 300, "quota": 45, "plan": 200, "week_usd": 90, "commit": 4, "add": 1500, "delete": 6, "forecast": 80}
+    REST = {"date": "2026-12-20", "week": "2026-12-18", "reset": "2026-12-25 10:00", "mode": "PLENTY", "end_at": "enough", "forecast_time": "2026-12-20 09:00",
+            "slack": "open", "slack_last": "2026-12-20 09:30"}
+    ROW = ("| 2026-12-20 | 1 | 20 | 300 | 45 | $200 | 2026-12-18 | 90 | 1.0 | 2.0 | 3.0 | 4.0 | 5.0 | 5.0 | 4.0 | 3.0 | 2.0 | 1.0 | 4 | 1500 | 6 | 80 | "
+           "2026-12-25 10:00 | PLENTY | enough | 2026-12-20 09:00 | open | 2026-12-20 09:30 |")
+
+    FILLED = ROW
+
+    def record(self, **more):
+        fam = ("opus", "sonnet", "haiku", "fable", "other")
+        return {**self.NUMBERS, **self.REST, "usd": dict(zip(fam, (1.0, 2.0, 3.0, 4.0, 5.0))), "tok": dict(zip(fam, (5.0, 4.0, 3.0, 2.0, 1.0))), **more}
+
+    def test_a_row_keeps_its_cells_and_a_record_its_fields(self):
+        self.assertEqual(CS.build_line(self.record()), self.ROW)
+        got = CS.line_parse(self.ROW)
+        self.assertEqual({k: got[k] for k in self.record()}, self.record())
+        self.assertEqual([CS.line_parse(self.ROW.replace("| open |", "| %s |" % w))["slack"] for w in ['open', 'error', 'closed', 'missing'] + ["x"]], ['open', 'error', 'closed', 'missing'] + [None])
+        self.assertEqual([CS.line_parse(self.ROW.replace("$200", p))["plan"] for p in ("$100", "$20")], [100, None])
+        self.assertEqual(CS.line_parse(self.ROW + " later |") is not None, False)
+
+    def test_every_title_line_of_the_past_is_read(self):
+        cells = self.ROW.strip("|").split("|")
+        for width in (19, 21, 24, 26, 28):
+            with self.subTest(width=width):
+                self.assertIsNotNone(CS.line_parse("|" + "|".join(cells[:width]) + "|"))
+        self.assertIsNone(CS.line_parse("|" + "|".join(cells[:20]) + "|"))
+
+    def test_a_ranked_person(self):
+        rows = [self.record(date="2026-12-13", d7=10), self.record()]
+        got = CS.compute_ranking({"A": rows}, "2026-12-20")[0]
+        self.assertEqual({k: got[k] for k in ("person", "previous_d7", "last_date", "quota", "mode", "week_usd", "commit", "add")},
+                         {"person": "A", "previous_d7": 10, "last_date": "2026-12-20", "quota": 45, "mode": "PLENTY", "week_usd": 90, "commit": 4, "add": 1500})
+        self.assertEqual(CS.important_key(got)[:6], (45, 200, "PLENTY", 80, "enough", "open"))
+        before, after = [("B", CS.important_key(got)), ("A", CS.important_key(got))], [("A", CS.important_key({**got, "quota": 46, "mode": "TIGHT", "slack": "closed"}))]
+        self.assertEqual(CS.change_summary(before, after, "A"), ("rank 2→1 · mode PLENTY→TIGHT · quota 45%→46% · slack open→closed", True))
+        self.assertEqual(CS.change_summary(before, before, "nobody"), ("update", False))
+        plan = {"person": 1, "week": 1, "ratio": 2.0, "capacity": 200.0, "monthly": 6000 / 7.0, "plan_head": 30 / 7.0}
+        self.assertEqual(CS.compare_plan({"A": [self.record()]}), {200: plan})
+
+    def test_the_texts(self):
+        self.assertEqual((CS.line_text(1500, 6), CS.usd_bin_line(5, 1000, 1000)), ('+1.5K / −6', '$2.50'))
+        self.assertEqual([CS.trend_text(*x) for x in ((1, None), (100, 100), (110, 100))], ["new", "≈ same", "▲ +10%"])
+        self.assertEqual(CS.time_text(1_800_000_000), "15.01 11:00")
+
+    def test_a_first_row_covers_seven_days(self):
+        r = self.record(model_days={"2026-12-13": ({"opus": 7.0}, {}), "2026-12-12": ({"opus": 9.0}, {})}, mail="m", root="r")
+        with mock.patch.object(CS, "commits_and_lines", return_value=(1, 2, 3)) as git:
+            CS.apply_scope(r, [])
+        self.assertEqual((git.call_args.args, r["usd"], r["commit"], r["add"], r["delete"]), (("m", "r", 168), {"opus": 7.0}, 1, 2, 3))
+
+    def test_a_later_run_fills_in_what_the_row_of_the_day_lacks(self):
+        empty = CS.add_to_file("", "A", CS.build_line(self.record(commit=None)), "2026-12-20")
+        self.assertEqual(CS.add_to_file(empty, "A", self.FILLED, "2026-12-20"), empty.replace(CS.build_line(self.record(commit=None)), self.FILLED))
+        self.assertIn("A\n\n", empty)
 
 
 if __name__ == "__main__":

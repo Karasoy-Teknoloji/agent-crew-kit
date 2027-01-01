@@ -105,9 +105,10 @@ The model price table lives in **one file**, `bin/cost-prices.json`, with its so
 | `bin/cost_core.py` | texts, tables, CLI, dashboard export; the scan, the daily/hourly records and the views are in `tools/kit_core/cost_scan.py`, `cost_records.py` and `cost_views.py` |
 | `bin/cost_parse.py` | transcript parser (one response = one count) and price lookup (stdlib only): paths, key names and texts; the price table rules, the cost formula and what makes one response are in `tools/kit_core/usage_price.py`, the file list and the reader in `tools/kit_core/transcripts.py` (in a copy install `bin/kit_core/`) |
 | `bin/cost_incremental.py` | incremental cost of one transcript (agent rows); the rules are in `tools/kit_core/cost_tail.py` |
-| `bin/cost_ratio.py` | quota calibration (real $), plan price |
+| `bin/cost_ratio.py` | quota calibration (real $): paths and plan price; the rules are in `tools/kit_core/cost_ratio.py` |
 | `bin/cost_fx.py` | TCMB lira rate fetch (background only): the cache path and its field names; the rules are in `tools/kit_core/fx.py` (in a copy install `bin/kit_core/`) |
-| `bin/cost_share.py` | opt-in daily row + regenerated ranking and plan comparison, committed to claude-shared (git; name and numbers only) |
+| `bin/cost_efficiency.py` | weekly summary and finished items: where they come from, and the section of the ranking; the sums and the order are in `tools/kit_core/cost_efficiency.py` |
+| `bin/cost_share.py` | opt-in daily row + regenerated ranking and plan comparison (the arithmetic and the row are in `tools/kit_core/ranking.py`), committed to claude-shared (git; name and numbers only) |
 | `bin/cost-prices.json` | the price table (single source) |
 | `bin/cost-panel.html` | dashboard template (data embedded by `--panel`) |
 | `systemd/cost-daily.service.in`, `.timer` | user timer templates the installer renders |

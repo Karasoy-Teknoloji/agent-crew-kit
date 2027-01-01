@@ -64,12 +64,15 @@ COST_FILES = [
     ("bin/cost.py", "bin/cost.py", "both"),
     ("bin/cost_core.py", "bin/cost_core.py", "both"),
     ("bin/cost_parse.py", "bin/cost_parse.py", "both"),
+    ("../../tools/kit_core/cost_efficiency.py", "bin/kit_core/cost_efficiency.py", "both"),     # the rules of bin/cost_efficiency.py
     ("bin/cost_efficiency.py", "bin/cost_efficiency.py", "both"),     # imported by bin/cost_share.py
+    ("../../tools/kit_core/ranking.py", "bin/kit_core/ranking.py", "both"),     # the rules of bin/cost_share.py
     ("bin/cost_share.py", "bin/cost_share.py", "both"),
     ("../../tools/runlog.py", "bin/runlog.py", "both"),     # the rolling run log of the scheduled job (a clone install finds it in tools/)
     ("../../tools/settings.py", "bin/settings.py", "both"),   # the one config-key reader of cost_share / cost_ratio / last_window
     ("../../tools/kit_core/cost_tail.py", "bin/kit_core/cost_tail.py", "both"),     # how bin/cost_incremental.py follows a transcript
     ("bin/cost_incremental.py", "bin/cost_incremental.py", "both"),
+    ("../../tools/kit_core/cost_ratio.py", "bin/kit_core/cost_ratio.py", "both"),     # the rules of bin/cost_ratio.py
     ("bin/cost_ratio.py", "bin/cost_ratio.py", "both"),
     ("../../tools/kit_core/fx.py", "bin/kit_core/fx.py", "both"),     # the rules of bin/cost_fx.py
     ("bin/cost_fx.py", "bin/cost_fx.py", "both"),
