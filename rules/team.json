@@ -173,7 +173,7 @@
    {
     "id": "ask-only",
     "after": "do-it",
-    "text": "- Ask only when an instruction is truly ambiguous, or for what is the person's: money, a message to someone, an irreversible step such as deleting production data, a secret only they hold, a click or physical act only a human can do."
+    "text": "- Ask only when an instruction is truly ambiguous, or for what is the person's: money, a message to someone, which customers get a release or rollout, an irreversible step such as deleting production data, a secret only they hold, a click or physical act only a human can do."
    },
    {
     "id": "try-first",
