@@ -142,7 +142,7 @@ class Pair(unittest.TestCase):
 
         async def bye(r, w):
             w.write(ws.frame(b"", ws.CLOSE) + ws.frame(b"late"))
-        for answer in (b"HTTP/1.1 403 Forbidden\r\n\r\n", b"HTTP/1.1 200 OK\r\nX: a 101 b\r\n\r\n", b""):
+        for answer in (b"HTTP/1.1 403 Forbidden\r\n\r\n", b"HTTP/1.1 200 OK\r\nX: a 101 b\r\n\r\n", b"", b"HTTP/1.1 101 Switching Protocols\r\n"):
             with self.assertRaisesRegex(KeyError, "refused"):
                 Mine(self.serve(None, answer), "/", {}, 10)
             with self.assertRaisesRegex(ConnectionRefusedError, "WebSocket$"):
@@ -175,6 +175,20 @@ class Pair(unittest.TestCase):
                     ws.Client(5, "/", {}, 7).close()
             connect.assert_called_once_with(("127.0.0.1", 5), timeout=7)
             s.close.assert_called_once_with()
+
+    def test_the_socket_is_closed_when_a_call_fails(self):
+        ok = b"HTTP/1.1 101 S\r\n\r\n"
+        for recv, sendall in ((TimeoutError, None), ([b"HTTP/1.1 101", TimeoutError], None), ([ok], BrokenPipeError)):
+            s = mock.Mock(recv=mock.Mock(side_effect=recv), sendall=mock.Mock(side_effect=sendall))
+            with mock.patch.object(ws.socket, "create_connection", return_value=s):
+                self.assertRaises(OSError, ws.Client, 5, "/", {}, 7)
+            s.close.assert_called_once_with()
+        s = mock.Mock(recv=mock.Mock(side_effect=[ok]), sendall=mock.Mock(side_effect=[None, BrokenPipeError]))
+        with mock.patch.object(ws.socket, "create_connection", return_value=s):
+            c = ws.Client(5, "/", {}, 7)
+        s.close.assert_not_called()
+        c.close()
+        s.close.assert_called_once_with()
 
 
 if __name__ == "__main__":
