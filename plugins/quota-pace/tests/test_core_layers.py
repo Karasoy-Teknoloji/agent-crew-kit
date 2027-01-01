@@ -35,6 +35,15 @@ def core_imports(path):
     return out
 
 
+def own_imports(path):
+    """Names of the modules of this repo (plugins/quota-pace/bin, tools) a file imports, also inside a function."""
+    with open(path, encoding="utf-8") as f:
+        tree = ast.parse(f.read())
+    names = {a.name for n in ast.walk(tree) if isinstance(n, ast.Import) for a in n.names}
+    names |= {n.module for n in ast.walk(tree) if isinstance(n, ast.ImportFrom) and n.module and not n.level}
+    return {n for n in names if any(os.path.isfile(os.path.join(d, n + ".py")) for d in (os.path.join(PLUG, "bin"), os.path.join(PLUG, "..", "..", "tools")))}
+
+
 class CopyInstall(unittest.TestCase):
     def copy(self):
         """The bin folder of a copy install, from the installer's own lists, in a scratch home."""
@@ -86,6 +95,15 @@ class CopyInstall(unittest.TestCase):
                                 self.assertIn("bin/kit_core/__init__.py", written)
                                 self.assertIn("bin/kit_core/%s.py" % name, written)
                     written.append(dst)
+
+    def test_a_copy_install_has_every_module_its_scripts_import(self):
+        cost = install_common.FILES + install_common.COST_FILES
+        for option, files in (("default", cost), ("--last-window", cost + install_common.LAST_WINDOW_FILES)):
+            written = {os.path.basename(dst)[:-3] for _, dst, _ in files if dst.startswith("bin/") and dst.endswith(".py")}
+            for src, dst, _ in files:
+                if dst.startswith("bin/") and dst.endswith(".py"):
+                    with self.subTest(option=option, file=dst):
+                        self.assertEqual(own_imports(os.path.join(PLUG, src)) - written, set())
 
     def test_every_installed_core_module_is_imported_by_an_installed_file(self):
         files = install_common.FILES + install_common.COST_FILES + install_common.LAST_WINDOW_FILES
