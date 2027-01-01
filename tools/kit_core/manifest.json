@@ -60,7 +60,7 @@
    ]
   },
   "rule_text": {
-   "version": "1.0.0",
+   "version": "1.0.1",
    "files": [
     "rule_text.py",
     "rule_text/working-rules.md",

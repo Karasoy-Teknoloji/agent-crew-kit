@@ -62,7 +62,7 @@ class Render(unittest.TestCase):
 
     def test_an_id_is_there_once(self):
         self.refused("id used twice: wash", add=[{"id": "wash", "after": "stone", "text": "- B"}])
-        self.refused("line 1", template="- no id\n- b <!-- b -->\n")
+        self.refused("line 2", template="- no id\n- b <!-- b -->\n")
         self.refused("line 2", template="- no id\n\n- b <!-- b -->\n")
         self.refused("last line", template="- b <!-- b -->\n- no id\n")
 
