@@ -153,7 +153,7 @@ class Installer(unittest.TestCase):
             f.write('{"day":"2026-01-01","usd":1.0}\n')
         r = self.install("--remove")                      # no --cost needed: removal always covers the optional part
         self.assertEqual(r.returncode, 0, r.stdout)
-        for f in ("bin/cost.py", "bin/cost_core.py", "bin/cost_parse.py", "bin/cost_share.py", "bin/cost-prices.json", "bin/cost-panel.html", "bin/pace_forecast.py"):
+        for f in ("bin/cost.py", "bin/cost_core.py", "bin/cost_parse.py", "bin/cost_share.py", "bin/cost-prices.json", "bin/cost-panel.html", "bin/pace_forecast.py", "bin/kit_core"):
             self.assertFalse(self.installed(f), f)
         self.assertFalse(os.path.exists(os.path.join(self.home, ".local", "bin", "cost")))
         self.assertFalse(os.path.exists(os.path.join(self.home, ".config", "systemd", "user", "cost-daily.timer")))
@@ -272,7 +272,7 @@ class Installer(unittest.TestCase):
         self.assertNotIn("session $", line())
 
     # ---- --direct: run from the clone (no copies), state file for rules_watch.py, --probe, --remove
-    COPIES = ("statusline.ps1", "statusline.sh", "bin/statusline-local.ps1", "bin/pace-hook.py", "bin/pace_forecast.py", "bin/line_wrap.py",
+    COPIES = ("statusline.ps1", "statusline.sh", "bin/statusline-local.ps1", "bin/pace-hook.py", "bin/pace_forecast.py", "bin/line_wrap.py", "bin/kit_core/__init__.py", "bin/kit_core/line_wrap.py",
               "bin/subagent-statusline.py", "bin/cost.py", "bin/cost_core.py", "bin/cost-prices.json", "bin/cost-panel.html")
 
     def plugin_snapshot(self):

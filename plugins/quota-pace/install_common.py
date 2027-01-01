@@ -35,12 +35,15 @@ STAMP = datetime.date.today().isoformat()
 EVENTS = ("SessionStart", "UserPromptSubmit")
 # (source file, destination relative to ~/.claude, platform: "win" / "posix" / "both"). The plugin folder has the same layout as
 # ~/.claude (status line scripts at the top, everything else in bin/), so the scripts find their siblings relative to themselves.
+# The files are written one by one in this order: a kit_core file (tools/kit_core, the shared modules) stands above the file that imports it.
 FILES = [
+    ("../../tools/kit_core/__init__.py", "bin/kit_core/__init__.py", "both"),
     ("bin/pace_forecast.py", "bin/pace_forecast.py", "both"),
     ("bin/pace-hook.py", "bin/pace-hook.py", "both"),
     ("statusline.ps1", "statusline.ps1", "win"),
     ("bin/statusline-local.ps1", "bin/statusline-local.ps1", "win"),
     ("statusline.sh", "statusline.sh", "posix"),
+    ("../../tools/kit_core/line_wrap.py", "bin/kit_core/line_wrap.py", "posix"),     # the rule of bin/line_wrap.py
     ("bin/line_wrap.py", "bin/line_wrap.py", "posix"),     # width wrap for statusline.sh (Windows wraps inside statusline-local.ps1)
     # the sub-agent rows live in the sibling plugin crew-agents (one source); the installed copy finds the cost tools in ~/.claude/bin
     ("../crew-agents/tools/subagent-statusline.py", "bin/subagent-statusline.py", "both"),
@@ -191,6 +194,17 @@ def backup_name(path):
 
 def say(msg):
     print(msg)
+
+
+def clean_core_folder(claude, tag):
+    """After the copies of tools/kit_core are deleted: their byte code and the folder bin/kit_core, unless something else is in it."""
+    folder = claude / "bin" / "kit_core"
+    for pyc in sorted((folder / "__pycache__").glob("*.pyc")):
+        delete_file(pyc, tag)
+    for d in (folder / "__pycache__", folder):
+        if not tag and d.is_dir() and not any(d.iterdir()):
+            say(f"delete: {posix(d)}")
+            d.rmdir()
 
 
 def posix(p):
@@ -2009,6 +2023,9 @@ def main():
         if not a.whatif:
             dst.parent.mkdir(parents=True, exist_ok=True)
             dst.write_bytes(data)
+
+    if a.remove or a.direct:
+        clean_core_folder(claude, tag)
 
     if not a.remove:   # every install: the old agent names give way to the team agents linked from this clone
         clean_old_agents(claude, tag, a.whatif)
