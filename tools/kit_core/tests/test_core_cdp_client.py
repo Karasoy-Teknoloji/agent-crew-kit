@@ -148,7 +148,8 @@ class Page(unittest.TestCase):
         return "ws://127.0.0.1:1/", {"X-Key": "k"}
 
     def page(self, target=None, **k):
-        return cdp.page(self.playwright, self.address, 7, target, give_back=lambda t: self.log.append("back " + t), kept=lambda t: self.log.append("kept " + t), **k)
+        return cdp.page(self.playwright, self.address, 7, target, give_back=lambda t: self.log.append("back %s" % t),
+                        kept=lambda t: self.log.append("kept %s" % t), **k)
 
     def test_the_tab_of_the_job_is_loaded_yielded_and_closed(self):
         with self.page("T1") as p:
@@ -218,8 +219,8 @@ class Page(unittest.TestCase):
 
     def test_a_failure_while_giving_back_does_not_hide_the_first_one(self):
         self.browser.contexts = []
-        for give_back in (mock.Mock(side_effect=KeyError("back")), None):
-            with self.assertRaisesRegex(RuntimeError, "no default context"), cdp.page(self.playwright, self.address, 7, "T1", give_back=give_back):
+        for k in ({"give_back": mock.Mock(side_effect=KeyError("back"))}, {}):
+            with self.assertRaisesRegex(RuntimeError, "no default context"), cdp.page(self.playwright, self.address, 7, "T1", **k):
                 self.fail("no page")
         with self.assertRaisesRegex(RuntimeError, "no default context"), self.page():
             self.fail("no page")

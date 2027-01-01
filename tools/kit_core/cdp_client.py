@@ -69,7 +69,7 @@ class Client:
 
 
 @contextlib.contextmanager
-def page(playwright, address, timeout, target=None, give_back=None, kept=None, no_context=None):
+def page(playwright, address, timeout, target=None, give_back=lambda target: None, kept=lambda target: None, no_context=None):
     """A page of the browser at address() -> (WebSocket URL, headers), over Playwright; `playwright` is its sync_playwright, `timeout` in seconds.
     target: the id of the tab opened for this job. The connection must show that tab alone; the page is yielded once it has loaded, and its
     close() gives the tab back. Without a target the page is a new one.
@@ -96,9 +96,9 @@ def page(playwright, address, timeout, target=None, give_back=None, kept=None, n
                     p.close()
                     closed = True
                 # asked after close(): sync Playwright learns that the connection died only inside one of its calls
-                if held and kept and not (closed and browser.is_connected()):
+                if held and not (closed and browser.is_connected()):
                     kept(held)
     finally:
-        if target and give_back:
+        if target:
             with contextlib.suppress(Exception):
                 give_back(target)
