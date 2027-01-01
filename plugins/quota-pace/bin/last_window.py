@@ -559,7 +559,10 @@ def journal_path(t):
     return RS.day_journal(DIR, t)
 
 
-add_journal = RS.append
+def add_journal(path, text_):
+    RS.append(path, text_)
+
+
 journal_items = RS.journal_items
 URL_RE = RS.ITEM_URL
 short_ref = RS.short_ref
@@ -740,6 +743,10 @@ class Session(SR.Session):
 
     def __init__(self, name, sid=None, cwd=None, via="assignment"):
         super().__init__(name, sid, cwd, via)
+
+    def message(self, text_, time_overrun=None):
+        """'handoff' | 'missing' | 'error' | 'unknown' (see forward)."""
+        return super().message(text_, time_overrun)
 
 
 def record_sec():

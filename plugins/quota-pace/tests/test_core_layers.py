@@ -826,7 +826,7 @@ class SessionLayer(unittest.TestCase):
         self.assertRegex(h.sid, r"^[0-9a-f-]{36}$")
         self.assertEqual((h.via, h.reason, h.live(), h.path), ("tmux", None, True, LW.transcript_path("/w", h.sid)))
         self.assertEqual((self.calls[0][0], self.calls[0][1]["timeout"]), (["/bin/tmux", "-L", "last-window", "has-session", "-t", "=run-1"], 30))
-        self.assertEqual(h.message("x"), "handoff")
+        self.assertEqual(h.message("x", time_overrun=3), "handoff")
         self.assertFalse(h.wait_record())
         self.assertEqual((h.reason, self.t), ("not registered within 120 s", self.NOW + 120.5))
         os.environ["LAST_WINDOW_RECORD_SEC"] = "7"
@@ -836,6 +836,11 @@ class SessionLayer(unittest.TestCase):
         self.assertIn("its pane:", self.read("last-window", "last-window.log"))
         with mock.patch.object(LW, "tmux", lambda *a: (1, "")):                    # a replaced name of this file counts
             self.assertEqual((h.live(), h.message("x")), (False, "error"))
+        del os.environ["LAST_WINDOW_TMUX"]
+        for found, binary in ((lambda name: "/opt/" + name, "/opt/tmux"), (lambda name: None, "tmux")):
+            with mock.patch.object(LW.shutil, "which", found):
+                h.live()
+            self.assertEqual(self.calls[-1][0][0], binary)
 
     def test_the_tab_is_ended_only_by_the_pid_it_registered_with(self):
         killed = []
@@ -864,7 +869,7 @@ class SessionLayer(unittest.TestCase):
         self.register()
         h = LW.Session("Alpha", self.SID, "/w")
         with mock.patch.object(LW, "forward", lambda *a: a):
-            self.assertEqual((h.via, h.live(), h.message("x", 3), h.stop()), ("assignment", True, ("Alpha", "x", 3), None))
+            self.assertEqual((h.via, h.live(), h.message("x", time_overrun=3), h.stop()), ("assignment", True, ("Alpha", "x", 3), None))
         self.assertEqual(self.calls, [])
 
     def test_a_copy_install_finds_the_modules(self):
