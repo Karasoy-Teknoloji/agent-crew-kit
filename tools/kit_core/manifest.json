@@ -69,6 +69,14 @@
     "tests/test_core_rule_text.py"
    ],
    "needs": []
+  },
+  "line_wrap": {
+   "version": "1.0.0",
+   "files": [
+    "line_wrap.py",
+    "tests/test_core_line_wrap.py"
+   ],
+   "needs": []
   }
  }
 }
