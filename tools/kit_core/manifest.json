@@ -58,6 +58,33 @@
    "needs": [
     "text"
    ]
+  },
+  "rule_text": {
+   "version": "1.0.1",
+   "files": [
+    "rule_text.py",
+    "rule_text/working-rules.md",
+    "rule_text/autonomy.md",
+    "rule_text/screen.md",
+    "tests/test_core_rule_text.py"
+   ],
+   "needs": []
+  },
+  "line_wrap": {
+   "version": "1.0.0",
+   "files": [
+    "line_wrap.py",
+    "tests/test_core_line_wrap.py"
+   ],
+   "needs": []
+  },
+  "pace_math": {
+   "version": "1.0.0",
+   "files": [
+    "pace_math.py",
+    "tests/test_core_pace_math.py"
+   ],
+   "needs": []
   }
  }
 }
