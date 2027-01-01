@@ -17,6 +17,7 @@ PLUG = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)),
 sys.path[:0] = [PLUG, os.path.join(PLUG, "bin"), os.path.join(PLUG, "tests")]
 from copy_install import copy_bin  # noqa: E402
 import cost_fx as FX  # noqa: E402
+import cost_incremental as CI  # noqa: E402
 import cost_parse as CP  # noqa: E402
 import install_common  # noqa: E402
 import pace_forecast as PF  # noqa: E402
@@ -241,6 +242,41 @@ class RateValues(unittest.TestCase):
         code = "import sys; sys.path.insert(0, %r); import cost_fx; print(cost_fx.FILE)" % os.path.join(PLUG, "bin")
         r = subprocess.run([sys.executable, "-I", "-c", code], capture_output=True, text=True, env={**os.environ, "CLAUDE_CONFIG_DIR": "cfg"}, timeout=60)
         self.assertEqual(r.stdout.strip(), os.path.join("cfg", "cost", "fx.json"), r.stderr)
+
+
+class TailValues(unittest.TestCase):
+    """The folder, field names and version of the plugin's state files reach kit_core/cost_tail.py."""
+
+    def setUp(self):
+        self.root = tempfile.mkdtemp(prefix="core-tail-")
+        self.addCleanup(shutil.rmtree, self.root, True)
+        self.file = os.path.join(self.root, "t.jsonl")
+        price = CP.Price({"models": {"m": {"in": 1.0, "out": 1e6, "read": 1.0}}})
+        for name, value in (("DIR", os.path.join(self.root, "agent")), ("_price", price)):
+            p = mock.patch.object(CI, name, value)
+            p.start()
+            self.addCleanup(p.stop)
+        rows = [{"type": "assistant", "effort": "high", "message": {"id": k, "model": "m", "usage": {"output_tokens": n}}} for k, n in (("a", 2), ("b", 3))]
+        with open(self.file, "w", encoding="utf-8") as f:
+            f.write("".join(json.dumps(x) + "\n" for x in (rows[0], {"type": "user", "message": {"content": "go"}}, rows[1])))
+
+    def test_the_state_files_keep_their_names_and_fields(self):
+        self.assertEqual((CI.total(self.file, "one"), CI.turn_total(self.file, "one")), (5.0, 3.0))
+        self.assertEqual(sorted(os.listdir(CI.DIR)), ["main-one.json", "one.json"])
+        with open(os.path.join(CI.DIR, "main-one.json"), encoding="utf-8") as f:
+            self.assertEqual(f.read(), '{"v":2,"off":%d,"usd":2.0,"open":{"ts":0.0,"model":"m","k":"%s","in":0,"out":3,"cr":0,"_cc":0,"_w1":0,"_w5":0,"adv":[]},'
+                                       '"closed":["%s"],"unpriced":0,"turn0":2.0}' % (os.path.getsize(self.file), CP.key_summary("b"), CP.key_summary("a")))
+
+    def test_a_state_on_disk_is_read_on(self):
+        os.makedirs(CI.DIR)
+        with open(CI._status_path("one"), "w", encoding="utf-8") as f:
+            json.dump({"v": 2, "off": os.path.getsize(self.file), "usd": 40.0, "open": None, "closed": [], "unpriced": 0, "turn0": 30.0}, f)
+        self.assertEqual(CI.total(self.file, "one"), 40.0)
+
+    def test_the_folder(self):
+        code = "import sys; sys.path.insert(0, %r); import cost_incremental as c; print(c.DIR)" % os.path.join(PLUG, "bin")
+        r = subprocess.run([sys.executable, "-I", "-c", code], capture_output=True, text=True, env={**os.environ, "CLAUDE_CONFIG_DIR": "cfg"}, timeout=60)
+        self.assertEqual(r.stdout.strip(), os.path.join("cfg", "cost", "agent"), r.stderr)
 
 
 class CostValues(unittest.TestCase):

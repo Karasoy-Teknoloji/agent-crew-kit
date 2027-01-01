@@ -127,6 +127,16 @@
    "needs": [
     "usage_price"
    ]
+  },
+  "cost_tail": {
+   "version": "1.0.0",
+   "files": [
+    "cost_tail.py",
+    "tests/test_core_cost_tail.py"
+   ],
+   "needs": [
+    "usage_price"
+   ]
   }
  }
 }

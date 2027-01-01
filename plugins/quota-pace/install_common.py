@@ -65,6 +65,7 @@ COST_FILES = [
     ("bin/cost_share.py", "bin/cost_share.py", "both"),
     ("../../tools/runlog.py", "bin/runlog.py", "both"),     # the rolling run log of the scheduled job (a clone install finds it in tools/)
     ("../../tools/settings.py", "bin/settings.py", "both"),   # the one config-key reader of cost_share / cost_ratio / last_window
+    ("../../tools/kit_core/cost_tail.py", "bin/kit_core/cost_tail.py", "both"),     # how bin/cost_incremental.py follows a transcript
     ("bin/cost_incremental.py", "bin/cost_incremental.py", "both"),
     ("bin/cost_ratio.py", "bin/cost_ratio.py", "both"),
     ("../../tools/kit_core/fx.py", "bin/kit_core/fx.py", "both"),     # the rules of bin/cost_fx.py
