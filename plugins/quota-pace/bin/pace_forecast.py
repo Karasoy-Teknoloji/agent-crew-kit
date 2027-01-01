@@ -13,7 +13,8 @@ Model: projection = week_used + sum over the remaining days of (rate x day facto
 Active hours come from pace-plan.json, else from a finished day of the same weekday or of any day;
 the rate is % per active hour (last 24 h blended with the whole week), and the day factor is the
 measured day-to-day swing of that rate. 4000 trials give the P10/P50/P90 range; the mode has hysteresis.
-That arithmetic is tools/kit_core/pace_math.py; this file reads, writes and holds the names and values of this plugin.
+That arithmetic is tools/kit_core/pace_math.py, and the input files are read and written by tools/kit_core/pace_inputs.py; this file holds the
+names, paths and values of this plugin.
 
 CLI:
   (no args)   normal run, writes pace-forecast.json, prints nothing
@@ -23,7 +24,6 @@ CLI:
 """
 
 import argparse
-import csv
 import json
 import os
 import platform
@@ -36,17 +36,15 @@ from datetime import date, datetime, timedelta, timezone
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "..", "..", "tools"))  # repo layout: tools/hidden.py (a --copy install ships it next to this file)
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 from hidden_loader import hidden  # noqa: E402  (one hidden-launch helper)
-from kit_core import pace_math  # noqa: E402  (a --copy install has kit_core next to this file)
+from kit_core import pace_inputs, pace_math  # noqa: E402  (a --copy install has kit_core next to this file)
+from kit_core.pace_inputs import as_float, atomic_write_json, read_json_safe  # noqa: E402
 from kit_core.pace_math import TEN_MIN, WEEK_SECONDS, active_hours_between, daily_rate_ratios, runout_time  # noqa: E402
 
 WEEKDAYS = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"]   # the keys of pace-plan.json
 DAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]   # fixed names, never the locale's %a
 IDLE_UNITS = ("h", "m")
 MODES = ("PLENTY", "NORMAL", "TIGHT")   # stored in pace.json and read by other scripts
-ACTIVITY_WINDOW_DAYS = 56  # kept even after Claude Code deletes transcripts older than 30 days
-WEEKS_KEPT = 8  # final weekly totals kept for the next week's anchor
 P90_DAYS = 2  # the P90 thresholds count only this close to the reset; before that the median decides
-LOCK_MAX_AGE_S = 120
 PEER_SYNC_S = 1800  # swap activity bins with the other machine at most every 30 minutes
 LOG_MAX_BYTES = 100 * 1024
 DEFAULT_TARGET = 90.0
@@ -56,49 +54,15 @@ DEFAULT_MAX_TARGET_HOURS = 72.0  # default cap of the target hours; "max_target_
 ABS_MAX_TARGET_HOURS = 96.0      # hard ceiling nobody can configure past (4 days before the reset)
 DEFAULT_TARGET_PERCENT = 100.0   # the weekly % to be at the target (the modes and the forecast aim at it); 100 = the old behavior
 MIN_TARGET_PERCENT = 50.0        # a goal below this is a typo, not a plan
+MAX_TARGET_PERCENT = 100.0
 
 
 # --------------------------------------------------------------------------
 # small utilities
 # --------------------------------------------------------------------------
 
-def as_float(v, default=None):
-    try:
-        if v is None:
-            return default
-        return float(v)
-    except (TypeError, ValueError):
-        return default
-
-
 def r(x, n):
     return None if x is None else round(x, n)
-
-
-def read_json_safe(path):
-    try:
-        if not os.path.exists(path):
-            return None
-        with open(path, encoding="utf-8-sig") as f:
-            return json.load(f)
-    except Exception:
-        return None
-
-
-def atomic_write_json(path, obj):
-    d = os.path.dirname(path) or "."
-    os.makedirs(d, exist_ok=True)
-    fd, tmp = tempfile.mkstemp(dir=d, prefix=".tmp-pace-", suffix=".json")
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as f:
-            json.dump(obj, f)
-        os.replace(tmp, path)
-    finally:
-        try:
-            if os.path.exists(tmp):
-                os.remove(tmp)
-        except OSError:
-            pass
 
 
 def log_error(base_dir, msg):
@@ -112,274 +76,47 @@ def log_error(base_dir, msg):
         pass
 
 
-def parse_iso_utc(ts):
-    """Parse '2026-09-25T14:03:11.123Z' (or without fractional seconds) to epoch."""
-    if not ts:
-        return None
-    try:
-        s = ts.strip()
-        if s.endswith("Z"):
-            s = s[:-1] + "+00:00"
-        dt = datetime.fromisoformat(s)
-        if dt.tzinfo is None:
-            dt = dt.replace(tzinfo=timezone.utc)
-        return dt.timestamp()
-    except Exception:
-        return None
-
-
 def to_local(epoch):
     return datetime.fromtimestamp(epoch, tz=timezone.utc).astimezone()
 
 
 # --------------------------------------------------------------------------
-# lock
+# input files and settings: kit_core/pace_inputs.py with our paths, variables and defaults
 # --------------------------------------------------------------------------
 
-def acquire_lock(base_dir):
-    path = os.path.join(base_dir, "pace-forecast.lock")
+def lock_path(base_dir):
+    return os.path.join(base_dir, "pace-forecast.lock")
 
-    def try_create():
-        try:
-            fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
-            os.write(fd, str(os.getpid()).encode("ascii", errors="ignore"))
-            os.close(fd)
-            return True
-        except OSError:
-            return False
-
-    try:
-        os.makedirs(base_dir, exist_ok=True)
-    except OSError:
-        pass
-
-    if try_create():
-        return path
-    try:
-        age = time.time() - os.path.getmtime(path)
-    except OSError:
-        age = LOCK_MAX_AGE_S + 1
-    if age > LOCK_MAX_AGE_S:
-        try:
-            os.remove(path)
-        except OSError:
-            pass
-        if try_create():
-            return path
-    return None
-
-
-def release_lock(lock_path):
-    if lock_path:
-        try:
-            os.remove(lock_path)
-        except OSError:
-            pass
-
-
-# --------------------------------------------------------------------------
-# input readers
-# --------------------------------------------------------------------------
 
 def read_pace(base_dir):
     return read_json_safe(os.path.join(base_dir, "pace.json"))
 
 
 def read_history(base_dir):
-    path = os.path.join(base_dir, "pace-history.csv")
-    rows = []
-    if not os.path.exists(path):
-        return rows
-    try:
-        with open(path, encoding="utf-8-sig", newline="") as f:
-            reader = csv.DictReader(f)
-            for row in reader:
-                try:
-                    fhr = row.get("five_hour_resets_at")
-                    rows.append({
-                        "ts": int(float(row["ts"])),
-                        "week_used": float(row["week_used"]),
-                        # empty = Claude Code did not report a 5-hour window in that row
-                        "five_hour_used": as_float(row.get("five_hour_used") or None),
-                        "week_resets_at": int(float(row["week_resets_at"])),
-                        "five_hour_resets_at": int(float(fhr)) if fhr else None,
-                        "host": row.get("host", ""),
-                    })
-                except (KeyError, ValueError, TypeError):
-                    continue
-    except Exception:
-        return rows
-    rows.sort(key=lambda x: x["ts"])
-    return rows
+    return pace_inputs.read_history(os.path.join(base_dir, "pace-history.csv"))
 
 
-def max_target_hours_setting(plan):
-    """Cap of the target hours: "max_target_hours" in pace-plan.json, else DEFAULT_MAX_TARGET_HOURS; never above ABS_MAX_TARGET_HOURS."""
-    v = as_float(plan.get("max_target_hours"), None)
-    if v is None:
-        v = DEFAULT_MAX_TARGET_HOURS
-    return min(max(v, 0.0), ABS_MAX_TARGET_HOURS)
+def read_plan(base_dir):
+    return pace_inputs.read_plan(os.path.join(base_dir, "pace-plan.json"))
+
+
+def update_activity_index(base_dir, now, history):
+    return pace_inputs.update_activity_index(os.path.join(base_dir, "pace-activity.json"), os.path.join(base_dir, "projects"), now, history, TEN_MIN)
 
 
 def target_hours_setting(plan):
     """Hours before the weekly reset at which the quota should be used up (the forecast target).
     PACE_TARGET_HOURS env var, else "target_hours" in pace-plan.json, else DEFAULT_TARGET_HOURS. 0 = old behavior.
-    Capped by max_target_hours_setting (default 72, ceiling 96): 60 = Friday 09:00 for a Sunday 21:00 reset."""
-    v = as_float(os.environ.get("PACE_TARGET_HOURS"), None)
-    if v is None:
-        v = as_float(plan.get("target_hours"), None)
-    if v is None:
-        v = DEFAULT_TARGET_HOURS
-    return min(max(v, 0.0), max_target_hours_setting(plan))
+    Capped by "max_target_hours" in pace-plan.json (default 72, ceiling 96): 60 = Friday 09:00 for a Sunday 21:00 reset."""
+    return pace_inputs.target_hours(plan, os.environ.get("PACE_TARGET_HOURS"), DEFAULT_TARGET_HOURS,
+                                    pace_inputs.max_target_hours(plan, DEFAULT_MAX_TARGET_HOURS, ABS_MAX_TARGET_HOURS))
 
 
 def target_percent_setting(plan):
     """(percent, explicit): the weekly % to be at the target. PACE_TARGET_PERCENT env var, else "target_percent" in pace-plan.json, else
-    DEFAULT_TARGET_PERCENT; clamped to MIN_TARGET_PERCENT..100. `explicit` tells whether the user set it (the legacy "target" key,
+    DEFAULT_TARGET_PERCENT; clamped to MIN_TARGET_PERCENT..MAX_TARGET_PERCENT. `explicit` tells whether the user set it (the legacy "target" key,
     which only fed need_rate, is then superseded)."""
-    v = as_float(os.environ.get("PACE_TARGET_PERCENT"), None)
-    if v is None:
-        v = as_float(plan.get("target_percent"), None)
-    if v is None:
-        return DEFAULT_TARGET_PERCENT, False
-    return min(max(v, MIN_TARGET_PERCENT), 100.0), True
-
-
-def read_plan(base_dir):
-    d = read_json_safe(os.path.join(base_dir, "pace-plan.json"))
-    return d if isinstance(d, dict) else {}
-
-
-# --------------------------------------------------------------------------
-# activity index (10-minute bins over the last ACTIVITY_WINDOW_DAYS days)
-# --------------------------------------------------------------------------
-
-def iter_jsonl_files(root):
-    for dirpath, _dirnames, filenames in os.walk(root):
-        for fn in filenames:
-            if fn.endswith(".jsonl"):
-                yield os.path.join(dirpath, fn)
-
-
-def scan_jsonl_tail(path, offset):
-    """Read new lines from offset. Returns (new_offset, set_of_bins).
-    Never advances past an incomplete trailing line."""
-    bins = set()
-    with open(path, "rb") as f:
-        f.seek(offset)
-        data = f.read()
-    if not data:
-        return offset, bins
-    if data.endswith(b"\n"):
-        chunk = data
-    else:
-        last_nl = data.rfind(b"\n")
-        if last_nl == -1:
-            return offset, bins
-        chunk = data[: last_nl + 1]
-    new_offset = offset + len(chunk)
-    for raw in chunk.split(b"\n"):
-        if not raw or b'"usage"' not in raw or b'"assistant"' not in raw:
-            continue
-        try:
-            d = json.loads(raw.decode("utf-8"))
-        except Exception:
-            continue
-        if d.get("type") != "assistant":
-            continue
-        msg = d.get("message")
-        if not isinstance(msg, dict) or "usage" not in msg:
-            continue
-        epoch = parse_iso_utc(d.get("timestamp"))
-        if epoch is None:
-            continue
-        bins.add(int(epoch) // TEN_MIN)
-    return new_offset, bins
-
-
-def history_rise_bins(history):
-    bins = set()
-    rows = sorted(history, key=lambda x: x["ts"])
-    for i in range(1, len(rows)):
-        prev, cur = rows[i - 1], rows[i]
-        if prev["week_resets_at"] == cur["week_resets_at"] and cur["week_used"] > prev["week_used"]:
-            bins.add(cur["ts"] // TEN_MIN)
-        pf, cf = prev.get("five_hour_resets_at"), cur.get("five_hour_resets_at")
-        if (pf and cf and pf == cf and cur["five_hour_used"] is not None and prev["five_hour_used"] is not None
-                and cur["five_hour_used"] > prev["five_hour_used"]):
-            bins.add(cur["ts"] // TEN_MIN)
-    return bins
-
-
-def update_activity_index(base_dir, now, history):
-    idx_path = os.path.join(base_dir, "pace-activity.json")
-    idx = read_json_safe(idx_path) or {}
-    files_idx = idx.get("files") if isinstance(idx.get("files"), dict) else {}
-    bins = set(idx.get("bins") or [])
-
-    cutoff_bin = int((now - ACTIVITY_WINDOW_DAYS * 86400) // TEN_MIN)
-    bins = {b for b in bins if b >= cutoff_bin}
-
-    projects_root = os.path.join(base_dir, "projects")
-    seen = set()
-    if os.path.isdir(projects_root):
-        for path in iter_jsonl_files(projects_root):
-            seen.add(path)
-            try:
-                st = os.stat(path)
-            except OSError:
-                continue
-            size, mtime = st.st_size, st.st_mtime
-            prev = files_idx.get(path)
-            if prev is not None and prev.get("size") == size:
-                continue  # unchanged since last run
-            offset = prev.get("offset", 0) if (prev is not None and size >= prev.get("size", 0)) else 0
-            try:
-                new_offset, file_bins = scan_jsonl_tail(path, offset)
-            except OSError:
-                continue
-            bins |= {b for b in file_bins if b >= cutoff_bin}
-            files_idx[path] = {"offset": new_offset, "size": size, "mtime": mtime}
-
-    for p in list(files_idx.keys()):
-        if p not in seen:
-            del files_idx[p]
-
-    bins |= {b for b in history_rise_bins(history) if b >= cutoff_bin}
-
-    # final weekly use per week (key: resets_at), the anchor for the next week; shared with the peer
-    weeks = {k: v for k, v in (idx.get("weeks") or {}).items() if as_float(v) is not None}
-    for row in history:
-        k = str(row["week_resets_at"])
-        weeks[k] = max(as_float(weeks.get(k), 0.0), row["week_used"])
-    weeks = {k: v for k, v in weeks.items() if int(float(k)) >= now - WEEKS_KEPT * WEEK_SECONDS}
-
-    try:
-        atomic_write_json(idx_path, {"files": files_idx, "bins": sorted(bins), "weeks": weeks})
-    except Exception:
-        pass
-    return bins, weeks
-
-
-def read_peer_bins(base_dir, cutoff_bin):
-    d = read_json_safe(os.path.join(base_dir, "pace-activity-peer.json")) or {}
-    return {b for b in (d.get("bins") or []) if isinstance(b, int) and b >= cutoff_bin}
-
-
-def merged_weeks(base_dir, local_weeks):
-    d = read_json_safe(os.path.join(base_dir, "pace-activity-peer.json")) or {}
-    weeks = {k: as_float(v, 0.0) for k, v in local_weeks.items()}
-    for k, v in (d.get("weeks") or {}).items():
-        if as_float(v) is not None:
-            weeks[k] = max(weeks.get(k, 0.0), as_float(v))
-    return weeks
-
-
-def last_week_total(weeks, week_resets_at):
-    """Final use of the week before the current one (reset times may drift by a few minutes)."""
-    prev_reset = week_resets_at - WEEK_SECONDS
-    near = [(abs(int(float(k)) - prev_reset), v) for k, v in weeks.items() if abs(int(float(k)) - prev_reset) <= 3600]
-    return min(near)[1] if near else None
+    return pace_inputs.target_percent(plan, os.environ.get("PACE_TARGET_PERCENT"), DEFAULT_TARGET_PERCENT, MIN_TARGET_PERCENT, MAX_TARGET_PERCENT)
 
 
 def sync_peer(base_dir, now, cfg, local_bins, local_weeks):
@@ -478,11 +215,12 @@ def compute_forecast(base_dir, now=None):
         except Exception as e:
             log_error(base_dir, "peer sync: %r" % (e,))
     local_bin_count = len(bins)
-    bins = bins | read_peer_bins(base_dir, int((now - ACTIVITY_WINDOW_DAYS * 86400) // TEN_MIN))
+    peer = os.path.join(base_dir, "pace-activity-peer.json")
+    bins = bins | pace_inputs.read_peer_bins(peer, pace_inputs.oldest_step(now, TEN_MIN))
     activity_days = len({to_local(b * TEN_MIN).date() for b in bins})
 
     # last week: its final use anchors this week's forecast, its average rate is the rate prior
-    last_total = last_week_total(merged_weeks(base_dir, local_weeks), week_resets_at)
+    last_total = pace_inputs.last_week_total(pace_inputs.merged_weeks(peer, local_weeks), week_resets_at)
     prev_reset = week_resets_at - WEEK_SECONDS
     last_hours = active_hours_between(bins, prev_reset - WEEK_SECONDS, prev_reset)
     last_rate = last_total / last_hours if (last_total and last_hours >= 10.0) else None
@@ -607,7 +345,7 @@ def main(argv=None):
         sys.exit(0 if ok else 1)
 
     base_dir = os.path.expanduser("~/.claude")
-    lock = acquire_lock(base_dir)
+    lock = pace_inputs.acquire_lock(lock_path(base_dir))
     if lock is None:
         sys.exit(0)
 
@@ -624,7 +362,7 @@ def main(argv=None):
     except Exception:
         log_error(base_dir, "ERROR:\n" + traceback.format_exc())
     finally:
-        release_lock(lock)
+        pace_inputs.release_lock(lock)
 
     if args.do_print:
         try:

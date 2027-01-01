@@ -23,7 +23,7 @@ import sys
 
 BIN = os.path.dirname(os.path.realpath(__file__))
 sys.path[:0] = [BIN, os.path.join(BIN, "..", "..", "..", "tools")]   # a --copy install has kit_core next to this file, the clone in tools/
-from kit_core import transcripts, usage_price  # noqa: E402
+from kit_core import usage_price  # noqa: E402
 
 VERSION = 2  # parser version: part of the file-cache key, bump when a response is read or counted differently (here or in kit_core)
 CLAUDE = os.environ.get("CLAUDE_CONFIG_DIR") or os.path.join(os.path.expanduser("~"), ".claude")
@@ -72,11 +72,12 @@ def new_request(ts, model, kh):
     return r
 
 
-# ------------------------------------------------------------------ transcripts
+# ------------------------------------------------------------------ transcripts (the module is loaded on use: the status line prices a response but never scans)
 def parse(path, excluding=None):
     """Read one transcript: {"reqs": [one dict per API response], "t0": first / "t1": last timestamp of the file (epoch, or None)}. A response has
     ts (its first line), model, in, out, cr (cache read), cw5 / cw1h (cache write 5m / 1h), adv (advisor calls), k (hash of the key).
     excluding: set of key hashes owned by another file (see cost_core.ownership); those responses are skipped here."""
+    from kit_core import transcripts
     d = transcripts.parse(path, EFFORT, excluding)
     for r in d["reqs"]:
         del r[EFFORT]
@@ -85,7 +86,11 @@ def parse(path, excluding=None):
 
 def list_files():
     """[(kind, path, project, session)]; kind is 'main' (main conversation) or 'agent' (sub-agent, incl. Workflow agents)."""
+    from kit_core import transcripts
     return transcripts.list_files(PROJ, KINDS)
 
 
-stat_signature = transcripts.stat_signature
+def stat_signature(path):
+    """[size, mtime in ns] of a file, None when it cannot be read."""
+    from kit_core import transcripts
+    return transcripts.stat_signature(path)
