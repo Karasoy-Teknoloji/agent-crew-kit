@@ -58,6 +58,17 @@
    "needs": [
     "text"
    ]
+  },
+  "rule_text": {
+   "version": "1.0.0",
+   "files": [
+    "rule_text.py",
+    "rule_text/working-rules.md",
+    "rule_text/autonomy.md",
+    "rule_text/screen.md",
+    "tests/test_core_rule_text.py"
+   ],
+   "needs": []
   }
  }
 }
