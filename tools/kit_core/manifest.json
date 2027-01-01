@@ -30,7 +30,7 @@
    ]
   },
   "core_sync": {
-   "version": "1.2.1",
+   "version": "1.2.2",
    "files": [
     "README.md",
     "core_sync.py",
@@ -38,7 +38,25 @@
    ],
    "needs": [
     "hidden",
-    "upstream_check"
+    "upstream_check",
+    "text"
+   ]
+  },
+  "text": {
+   "version": "1.0.0",
+   "files": [
+    "text.py"
+   ],
+   "needs": []
+  },
+  "signature": {
+   "version": "1.0.0",
+   "files": [
+    "signature.py",
+    "tests/test_core_signature.py"
+   ],
+   "needs": [
+    "text"
    ]
   }
  }

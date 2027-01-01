@@ -32,10 +32,10 @@ import os
 import re
 import sys
 import tempfile
-import unicodedata
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.realpath(__file__))))  # python -I drops the script dir
 from kit_core import hidden  # noqa: E402
+from kit_core.text import fold  # noqa: E402
 from kit_core.upstream_check import LOCK, GitError, git, utf8_output  # noqa: E402
 
 HERE = os.path.dirname(os.path.dirname(os.path.dirname(os.path.realpath(__file__))))
@@ -278,12 +278,6 @@ def offer(repo, core, name, words, out=print):
 
 
 # ---------------------------------------------------------------- the separation guard
-
-def fold(text):
-    """Lower case without accents, so a word is found in any case and with or without Turkish letters."""
-    text = unicodedata.normalize("NFKD", text.replace("\u0131", "i").replace("\u0130", "i"))
-    return "".join(c for c in text if not unicodedata.combining(c)).casefold()
-
 
 PLACEHOLDER = r"(?!(?:user|username|name|you|me|someone|example|runner)(?![\w-]|\.\w))"
 RULES = [(rule, re.compile(rx)) for rule, rx in (
