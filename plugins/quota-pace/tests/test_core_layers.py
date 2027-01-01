@@ -25,6 +25,7 @@ import cost_parse as CP  # noqa: E402
 import cost_ratio as CR  # noqa: E402
 import cost_share as CS  # noqa: E402
 import install_common  # noqa: E402
+import last_window as LW  # noqa: E402
 import pace_forecast as PF  # noqa: E402
 
 
@@ -671,6 +672,211 @@ class RankingValues(unittest.TestCase):
         empty = CS.add_to_file("", "A", CS.build_line(self.record(commit=None)), "2026-12-20")
         self.assertEqual(CS.add_to_file(empty, "A", self.FILLED, "2026-12-20"), empty.replace(CS.build_line(self.record(commit=None)), self.FILLED))
         self.assertIn("A\n\n", empty)
+
+
+class SessionLayer(unittest.TestCase):
+    """The names, words, paths and limits of the last window reach kit_core/run_state.py, sessions.py and session_run.py. An older version may hold the lock
+    or have written the resume record on the same machine, so their files keep their names, keys and times. No process is started, asked or ended."""
+    NOW = 1_800_000_000
+    SID = "12345678-1234-1234-1234-123456789abc"
+
+    def setUp(self):
+        self.root = tempfile.mkdtemp(prefix="core-session-")
+        self.addCleanup(shutil.rmtree, self.root, True)
+        self.dir, self.t, self.alive, self.sent = os.path.join(self.root, "last-window"), self.NOW, {77: "100", os.getpid(): "5"}, []
+        os.makedirs(os.path.join(self.root, "sessions"))
+        os.makedirs(self.dir)
+        env = {k: v for k, v in os.environ.items() if not k.startswith("LAST_WINDOW")}
+        for p in [mock.patch.object(LW, n, v) for n, v in (("CLAUDE", self.root), ("DIR", self.dir), ("LOCK", os.path.join(self.dir, "coordinator.lock")), ("TIME", lambda: self.t), ("HOME", self.root),
+                                                           ("pid_live", self.alive.__contains__), ("process_begin", self.alive.get), ("machine_name", lambda: "box"))] + [
+                mock.patch.dict(os.environ, env, clear=True), mock.patch.object(LW.time, "sleep", self.sleep), mock.patch.object(LW.hidden, "run", self.run_), mock.patch.object(LW.hidden, "popen", self.run_)]:
+            p.start()
+            self.addCleanup(p.stop)
+        self.calls, self.out = [], (0, "")
+
+    def sleep(self, secs):
+        self.t += secs
+
+    def run_(self, command, **k):
+        self.calls.append((command, k))
+        return mock.Mock(returncode=self.out[0], stdout=self.out[1], stderr="")
+
+    def write(self, text, *name):
+        path = os.path.join(self.root, *name)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(text if isinstance(text, str) else json.dumps(text))
+        return path
+
+    def read(self, *name):
+        with open(os.path.join(self.root, *name), encoding="utf-8") as f:
+            return f.read()
+
+    def register(self, pid=77, name="Alpha", sid=SID, model="claude-opus-5-5", error=None, **more):
+        self.write({"pid": pid, "sessionId": sid, "name": name, "cwd": "/w", "startedAt": (self.NOW - 3600) * 1000, "status": "idle", "kind": "interactive", "entrypoint": "cli", "procStart": "100", **more}, "sessions", name + ".json")
+        at = datetime.datetime.fromtimestamp(self.NOW - 6 * 3600, datetime.timezone.utc).isoformat()
+        self.alive.setdefault(pid, "100")
+        return self.write(json.dumps({"type": "assistant", "error": error, "uuid": "u-" + name, "timestamp": at, "message": {"model": model, "content": "session limit"}}) + "\n", "projects", "-w", sid + ".jsonl")
+
+    # --- what is on disk
+    def test_the_lock_keeps_its_name_record_and_age(self):
+        self.assertTrue(LW.get_lock(self.NOW + 0.5))
+        self.assertEqual(self.read("last-window", "coordinator.lock"), '{"pid": %d, "t": %d}' % (os.getpid(), self.NOW))
+        LW.update_lock(session="Alpha", via="tmux")
+        self.assertEqual(LW.read_lock(), {"pid": os.getpid(), "t": self.NOW, "session": "Alpha", "via": "tmux"})
+        LW.lock_release()
+        self.assertEqual(os.listdir(self.dir), [])
+        self.write('{"pid": 77, "t": %d}' % self.NOW, "last-window", "coordinator.lock")                # as an older version writes it
+        self.assertEqual([LW.lock_live(self.NOW + s) for s in (97 * 3600 - 1, 97 * 3600)], [True, False])
+        self.assertFalse(LW.get_lock(self.NOW))
+        LW.update_lock(session="x")
+        LW.lock_release()
+        self.assertEqual(LW.read_lock(), {"pid": 77, "t": self.NOW})                                  # another process's: left as it is
+        del self.alive[77]
+        self.assertTrue(LW.get_lock(self.NOW))
+
+    def test_the_resume_lock_and_record(self):
+        lock = LW.get_resume_lock(self.NOW)
+        self.assertEqual((lock, os.path.getsize(lock)), (os.path.join(self.dir, "resume.lock"), 0))
+        os.utime(lock, (self.NOW, self.NOW))
+        self.assertEqual([LW.get_resume_lock(self.NOW + s) for s in (3599, 3600)], [None, lock])
+        self.write('{"key": %d, "warned": ["old"]}' % (self.NOW - 700), "last-window", "resume.json")     # as an older version writes it
+        state = LW.read_resume()
+        pace = {"five_hour_used": 100, "five_hour_resets_at": self.NOW - 700}
+        self.assertEqual(LW.resume_status(pace, {}, self.NOW), {"ready": True, "key": self.NOW - 700, "reason": "resume", "detail": "the 5-hour window reset at " + LW.local_time(self.NOW - 700), "r5": self.NOW - 700})
+        self.assertEqual(LW.resume_status(pace, state, self.NOW), {"ready": None, "key": None, "reason": "resume-sessions", "detail": "the limit stops are read from the transcripts", "r5": self.NOW - 700})
+        self.assertEqual(LW.resume_status(pace, {}, self.NOW - 200)["reason"], "resume-waiting")
+        self.register(error="rate_limit")
+        stopped = LW.limit_stopped(LW.read_sessions(model=False), None, self.NOW, state["warned"])
+        self.assertEqual([(o["name"], o["halt"]["text"], o["reset"]) for o in stopped], [("Alpha", "session limit", self.NOW - 3600)])
+        self.assertEqual(LW.limit_stopped(LW.read_sessions(), None, self.NOW, [], ["Alpha"]), [])
+        self.assertEqual(LW.limit_stopped(LW.read_sessions(), None, self.NOW - 3600), [])
+        self.assertEqual(len(LW.limit_stopped(LW.read_sessions(), None, self.NOW - 3600, all_=True)), 1)
+        on_disk = '{\n "key": %d,\n "warned": [\n  "old",\n  "u-Alpha"\n ]\n}' % (self.NOW - 700)
+        with mock.patch.object(LW, "forward", lambda name, text: self.sent.append((name, text[:25], self.read("last-window", "resume.json"))) or "handoff"):
+            self.assertEqual(LW.wake_resume(stopped, state), [("Alpha", "handoff")])
+        self.assertEqual(self.sent, [("Alpha", "[last-window on box] resume alarm"[:25], on_disk)])      # on disk before it goes out
+        self.assertEqual(LW.limit_stopped(LW.read_sessions(), None, self.NOW, LW.read_resume()["warned"]), [])
+        self.assertIn("resume alarm: 'Alpha' (stopped", self.read("last-window", "last-window.log"))
+
+    def test_the_journal_and_the_log(self):
+        self.assertEqual(LW.journal_path(self.NOW), os.path.join(self.dir, time.strftime("%Y-%m-%d", time.localtime(self.NOW)) + ".md"))
+        LW.write_log("one\nline")
+        self.assertEqual(self.read("last-window", "last-window.log"), LW.local_time(self.NOW, True) + " one line\n")
+
+    # --- who takes the assignment
+    def test_the_record_of_a_session(self):
+        path = self.register()
+        self.register(78, "Dead")
+        del self.alive[78]
+        self.register(79, "Reused", procStart="99")
+        expected = {"pid": 77, "name": "Alpha", "sid": self.SID, "cwd": "/w", "started": self.NOW - 3600.0, "status": "idle", "kind": "interactive", "entry": "cli", "path": path, "model": "claude-opus-5-5"}
+        self.assertEqual((LW.read_sessions(), LW.read_sessions(model=False)), ([expected], [{**expected, "model": None}]))
+
+    def test_the_names_that_are_left_out_and_the_order(self):
+        os.environ["LAST_WINDOW_EXCLUDING"] = "be*"
+        self.write("gam*\n", "last-window", "excluding.txt")
+        self.assertEqual(LW.excluding_patterns(), ["be*", "gam*"])
+        for i, (name, model) in enumerate((("Haiku", "claude-haiku-5"), ("Fable", "claude-fable-5"), ("Sonnet", "claude-sonnet-5"), ("Opus", "claude-opus-5"), ("Beta", None), ("Last-Window-x", None))):
+            self.register(80 + i, name, "s%d" % i, model)
+        best, dropped = LW.sort_candidates(LW.read_sessions(), LW.excluding_patterns())
+        self.assertEqual([o["name"] for o in best], ["Opus", "Sonnet", "Fable", "Haiku"])
+        self.assertEqual([(o["name"], why) for o, why in dropped], [("Beta", "excluded by LAST_WINDOW_EXCLUDING / excluding.txt"), ("Last-Window-x", "last-window's own session")])
+        self.assertEqual([o["name"] for o in LW.sort_candidates(LW.read_sessions(), (), "Haiku")[0]], ["Haiku"])
+        candidate, lines = LW.session_table(LW.read_sessions(), LW.excluding_patterns())
+        self.assertEqual((candidate, len(lines), lines[0].split()[1:]), (best, 6, ["Opus", "claude-opus-5", "idle", "age", "1h00m"]))
+
+    # --- child processes
+    def test_the_relay(self):
+        os.environ["LAST_WINDOW_CLAUDE"] = "/bin/claude"
+        for self.out, expected in (((0, "**HANDOFF**"), "handoff"), ((0, "MISSING"), "missing"), ((1, ""), "error"), ((0, ""), "unknown")):
+            self.assertEqual(LW.forward("Alpha", "the text"), expected)
+        command, k = self.calls[0]
+        self.assertEqual((command[0], k["timeout"], k["cwd"], k["env"]["SKIP_REQUEST_LOG"]), ("/bin/claude", 300, self.root, "1"))
+        self.assertTrue(k["input"].endswith("HANDOFF (sent) or MISSING (no such session or not sent).\n\n<message>\nthe text\n</message>"))
+        os.environ["LAST_WINDOW_ROLE_SEC"] = "9"
+        LW.forward("Alpha", "x")
+        LW.forward("Alpha", "x", 4)
+        self.assertEqual([c[1]["timeout"] for c in self.calls[-2:]], [9, 4])
+        self.assertIn("relay to 'Alpha': **HANDOFF** -> handoff", self.read("last-window", "last-window.log"))
+
+    def test_the_hand_over(self):
+        path = self.register()
+        answers = ["missing", "handoff"]
+        other = dict(LW.read_sessions()[0], name="Beta", path=path + "x")
+        with mock.patch.object(LW, "forward", lambda name, text: self.sent.append((name, text)) or answers[len(self.sent) - 1]):
+            h, word = LW.hand_off([other] + LW.read_sessions(), "do", self.NOW + 100, 99)
+            self.assertEqual(LW.hand_off(LW.read_sessions(), "do", self.NOW + 100, 100), (None, "reset"))
+        self.assertEqual((word, self.sent), ("handoff", [("Beta", "do"), ("Alpha", "do")]))
+        self.assertEqual((type(h), h.name, h.sid, h.cwd, h.via, h.pid, h.offset, h.handoff_t), (LW.Session, "Alpha", self.SID, "/w", "assignment", 77, os.path.getsize(path), self.NOW))
+        with mock.patch.object(LW, "forward", lambda *a: "unknown"):
+            self.assertEqual(LW.hand_off(LW.read_sessions(), "do", self.NOW + 100, 0), (None, "unknown"))
+
+    def test_the_session_command(self):
+        os.environ["LAST_WINDOW_CLAUDE"] = "/bin/claude"
+        base = ["/bin/claude", "Read b.md and follow it. It is the last-window brief.", "--name", "n", "--session-id", "i", "--permission-mode", "bypassPermissions"]
+        self.assertEqual(LW.session_command("n", "i", "b.md"), base + ["--remote-control", "n"])
+        os.environ.update(LAST_WINDOW_RC="0", LAST_WINDOW_MODEL="opus", LAST_WINDOW_ARGS="--x y")
+        self.assertEqual(LW.session_command("n", "i", "b.md"), base + ["--model", "opus", "--x", "y"])
+
+    # --- the sessions
+    def test_the_tmux_session(self):
+        os.environ["LAST_WINDOW_TMUX"] = "/bin/tmux"
+        h = LW.TmuxSession("run-1", "/w")
+        self.assertRegex(h.sid, r"^[0-9a-f-]{36}$")
+        self.assertEqual((h.via, h.reason, h.live(), h.path), ("tmux", None, True, LW.transcript_path("/w", h.sid)))
+        self.assertEqual((self.calls[0][0], self.calls[0][1]["timeout"]), (["/bin/tmux", "-L", "last-window", "has-session", "-t", "=run-1"], 30))
+        self.assertEqual(h.message("x"), "handoff")
+        self.assertFalse(h.wait_record())
+        self.assertEqual((h.reason, self.t), ("not registered within 120 s", self.NOW + 120.5))
+        os.environ["LAST_WINDOW_RECORD_SEC"] = "7"
+        self.assertEqual((h.wait_record(), h.reason), (False, "not registered within 7 s"))
+        self.register(name="run-1", sid=h.sid)
+        self.assertEqual((h.wait_record(), h.pid, h.idle()), (True, 77, True))
+        self.assertIn("its pane:", self.read("last-window", "last-window.log"))
+        with mock.patch.object(LW, "tmux", lambda *a: (1, "")):                    # a replaced name of this file counts
+            self.assertEqual((h.live(), h.message("x")), (False, "error"))
+
+    def test_the_tab_is_ended_only_by_the_pid_it_registered_with(self):
+        killed = []
+        h = LW.TabSession("run-1", "/w")
+        with mock.patch.object(LW, "_taskkill", killed.append), mock.patch.object(LW, "_sid_processes", lambda sid: [71] if sid == h.sid else []):
+            h.start(["claude"], {"A": "1"})
+            self.assertEqual((h.via, self.calls[0][0][-1], self.calls[0][1]["visible"]), ("tab", os.path.join(self.dir, "runs", "run-1.cmd"), True))
+            h.stop()
+            self.assertEqual(killed, [])                 # not registered: nothing is known to end
+            self.register(79, "run-1", h.sid, procStart="99")
+            h.stop()
+            self.assertEqual(killed, [])                 # the pid number belongs to another process now
+            self.register(77, "run-1", h.sid)
+            h.stop()
+            h.stop()
+            self.assertEqual(killed, [77])
+            gone = LW.TabSession("run-2", "/w")
+            h = gone
+            self.assertEqual((gone.wait_record(1), killed), (False, [77, 71]))
+        LW._taskkill(5)
+        self.assertEqual(self.calls[-1][0], ["taskkill", "/T", "/F", "/PID", "5"])
+        self.out = (0, "41\n")
+        self.assertEqual(LW._sid_processes(self.SID), [41])
+
+    def test_a_session_of_the_owner_gets_messages_only(self):
+        self.register()
+        h = LW.Session("Alpha", self.SID, "/w")
+        with mock.patch.object(LW, "forward", lambda *a: a):
+            self.assertEqual((h.via, h.live(), h.message("x", 3), h.stop()), ("assignment", True, ("Alpha", "x", 3), None))
+        self.assertEqual(self.calls, [])
+
+    def test_a_copy_install_finds_the_modules(self):
+        claude = os.path.join(self.root, "copy")
+        copy_bin(claude)
+        for src, dst, _ in install_common.LAST_WINDOW_FILES:
+            shutil.copy(os.path.join(PLUG, src), os.path.join(claude, dst))
+        code = ("import sys; sys.path.insert(0, %r); import last_window; print(*(m.__file__ for n, m in sys.modules.items() if n.startswith('kit_core.')), sep='\\n')" % os.path.join(claude, "bin"))
+        r = subprocess.run([sys.executable, "-I", "-c", code], capture_output=True, text=True, timeout=60)
+        found = r.stdout.splitlines()
+        self.assertEqual({os.path.basename(p) for p in found}, {"run_state.py", "sessions.py", "session_run.py"}, r.stderr)
+        self.assertEqual([p for p in found if not os.path.samefile(os.path.dirname(p), os.path.join(claude, "bin", "kit_core"))], [])
 
 
 if __name__ == "__main__":

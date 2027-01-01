@@ -202,6 +202,34 @@
     "tests/test_core_ranking.py"
    ],
    "needs": []
+  },
+  "run_state": {
+   "version": "1.0.0",
+   "files": [
+    "run_state.py",
+    "tests/test_core_run_state.py"
+   ],
+   "needs": []
+  },
+  "sessions": {
+   "version": "1.0.0",
+   "files": [
+    "sessions.py",
+    "tests/test_core_sessions.py"
+   ],
+   "needs": [
+    "run_state"
+   ]
+  },
+  "session_run": {
+   "version": "1.0.0",
+   "files": [
+    "session_run.py",
+    "tests/test_core_session_run.py"
+   ],
+   "needs": [
+    "run_state"
+   ]
   }
  }
 }

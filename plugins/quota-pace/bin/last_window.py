@@ -53,22 +53,22 @@ LAST_WINDOW_CHOICE (a JSON file replacing the live pick).
 Never fails loudly in `trigger`: errors go to <config dir>/last-window/last-window.log and the exit code stays 0.
 """
 import argparse
-import datetime
-import fnmatch
 import json
 import os
 import re
-import shlex
 import shutil
-import signal
 import subprocess
 import sys
 import time
+import types
 
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))  # python -I does not add the script directory
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "..", "..", "tools"))  # repo layout: tools/hidden.py (a --copy install ships it next to this file)
 from hidden_loader import hidden  # noqa: E402  (one hidden-launch helper)
 import settings  # noqa: E402  (tools/settings.py, the one config-key reader)
+from kit_core import run_state as RS  # noqa: E402  state files, locks, processes, the journal
+from kit_core import session_run as SR  # noqa: E402  the relay and the sessions of a run
+from kit_core import sessions as SE  # noqa: E402  live sessions, transcripts, the resume after a limit
 
 HOME = os.path.expanduser("~")
 CLAUDE = os.environ.get("CLAUDE_CONFIG_DIR") or os.path.join(HOME, ".claude")
@@ -92,10 +92,10 @@ TARGET_MAX_HOUR = 96.0       # the longest window ever (pace_forecast.ABS_MAX_TA
 DEFAULT_MAX_HOUR = 72.0  # the default cap of the target hours; "max_target_hours" in pace-plan.json moves it up to TARGET_MAX_HOUR (as in pace_forecast.py)
 LOCK_MAX_AGE = (TARGET_MAX_HOUR + 1) * 3600   # a lock older than the longest window is stale even if the pid number is alive (pid reuse)
 MODES = ("window", "burn", "resume")
-FIVE_HOUR = 5 * 3600
-RESUME_DELAY = 10 * 60       # the resume alarm waits this long after the 5-hour reset (Claude Code's own auto-continue goes first)
-RESUME_MAX_AGE = 12 * 3600   # a limit stop older than this is not resumed by the transcript-only fallback (a session left open for days)
-RESUME_MAX_SESSION = 5        # at most this many sessions get the resume relay per reset
+FIVE_HOUR = SE.FIVE_HOURS
+RESUME_DELAY = SE.RESUME_DELAY       # the resume alarm waits this long after the 5-hour reset
+RESUME_MAX_AGE = SE.RESUME_MAX_AGE
+RESUME_MAX_SESSION = SE.RESUME_MAX_SESSIONS
 BURN_IDLE_WAIT = 3600      # burn mode: a run that ended with nothing done or in progress holds the next start this long
 # the shared log folder inside the shared repo: config key CLAUDE_SHARED_LAST_WINDOW_DIR / last-window-dir (README, Configuration)
 REPO_DIR = settings.value("last-window-dir", "CLAUDE_SHARED_LAST_WINDOW_DIR", "reports/last-window").strip("/")
@@ -104,7 +104,10 @@ LINE_CAP = 200
 TIME = time.time             # replaced by tests
 POLL = float(os.environ.get("LAST_WINDOW_POLL") or 10)
 
-_CHECK = re.compile(r"[\x00-\x1f\x7f-\x9f]")
+_CHECK = RS.CONTROL
+# The field names of a session record, for kit_core/sessions.py
+NAMES = types.SimpleNamespace(name="name", started="started", status="status", entry="entry", path="path", model="model", halt="halt", reset="reset", worker=None)
+ANSWERS = SR.Answers(sent="handoff", missing="missing", error="error", unknown="unknown")
 
 
 # ------------------------------------------------------------------ small helpers
@@ -132,49 +135,16 @@ def status_channel():
 
 
 def write_log(message):
-    try:
-        os.makedirs(DIR, exist_ok=True)
-        path = os.path.join(DIR, "last-window.log")
-        try:
-            if os.path.getsize(path) > 200_000:
-                with open(path, encoding="utf-8", errors="replace") as f:
-                    last = f.readlines()[-300:]
-                with open(path, "w", encoding="utf-8") as f:
-                    f.writelines(last)
-        except OSError:
-            pass
-        with open(path, "a", encoding="utf-8") as f:
-            f.write("%s %s\n" % (time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(TIME())), _CHECK.sub(" ", str(message))[:600]))
-    except Exception:
-        pass
+    RS.log_line(os.path.join(DIR, "last-window.log"), message, TIME())
 
 
 def read_json(path):
-    try:
-        with open(path, encoding="utf-8-sig") as f:
-            v = json.load(f)
-        return v if isinstance(v, dict) else {}
-    except (OSError, ValueError):
-        return {}
+    return RS.read_json(path)[0]
 
 
-def write_json(path, obj):
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    temp = "%s.%d.tmp" % (path, os.getpid())
-    with open(temp, "w", encoding="utf-8") as f:
-        json.dump(obj, f, ensure_ascii=False, indent=1)
-    os.replace(temp, path)
-
-
-def local_time(t, seconds=False):
-    return time.strftime("%Y-%m-%d %H:%M:%S" if seconds else "%Y-%m-%d %H:%M", time.localtime(t))
-
-
-def count(v):
-    try:
-        return float(v)
-    except (TypeError, ValueError):
-        return None
+write_json = RS.write_json
+local_time = RS.local_time
+count = RS.number
 
 
 # ------------------------------------------------------------------ quota: window, readings, gate
@@ -316,45 +286,15 @@ def person_role(login):
 
 
 # ------------------------------------------------------------------ resume alarm: the 5-hour reset and the sessions it stopped
-LIMIT_RE = re.compile(r"session limit|5-hour limit|usage limit", re.I)
-LIMIT_OUTSIDE_RE = re.compile(r"spend limit|weekly limit|monthly", re.I)   # a 5-hour reset does not lift these
-LIMIT_TAIL = 64_000
-
-
-def iso_epoch(s):
-    try:
-        return datetime.datetime.fromisoformat(str(s).replace("Z", "+00:00")).timestamp()
-    except (TypeError, ValueError):
-        return None
+LIMIT_RE = SE.LIMIT
+LIMIT_OUTSIDE_RE = SE.OTHER_LIMIT
+LIMIT_TAIL = SE.LIMIT_TAIL
+iso_epoch = RS.iso_epoch
 
 
 def limit_halt(path):
-    """The 5-hour limit stop that ended this transcript, or None: the LAST assistant entry is Claude Code's synthetic 429
-    (`error: "rate_limit"`, text "You've hit your session limit · resets 6:30pm"; seen in our transcripts since 16.10.2026).
-    Spend and weekly limits are not 5-hour stops. Returns {t (epoch), uuid, text}."""
-    try:
-        with open(path, "rb") as f:
-            f.seek(0, 2)
-            f.seek(max(0, f.tell() - LIMIT_TAIL))
-            data = f.read().decode("utf-8", errors="replace")
-    except OSError:
-        return None
-    last = None
-    for line in data.splitlines():
-        try:
-            e = json.loads(line)
-        except ValueError:
-            continue
-        if isinstance(e, dict) and e.get("type") == "assistant":
-            last = e
-    if not last or last.get("error") != "rate_limit":
-        return None
-    content = (last.get("message") or {}).get("content") or []
-    text_ = " ".join(c.get("text") or "" for c in content if isinstance(c, dict)) if isinstance(content, list) else str(content)
-    t = iso_epoch(last.get("timestamp"))
-    if t is None or not LIMIT_RE.search(text_) or LIMIT_OUTSIDE_RE.search(text_):
-        return None
-    return {"t": t, "uuid": last.get("uuid") or last.get("timestamp"), "text": text_[:160]}
+    """The 5-hour limit stop that ended this transcript, {t (epoch), uuid, text}, or None."""
+    return SE.limit_halt(path, "text")
 
 
 def resume_path():
@@ -370,62 +310,24 @@ def read_resume():
 def get_resume_lock(now):
     """The resume alarm's own lock (relays take at most RESUME_MAX_SESSION x the relay timeout); a lock older than 1 h is stale."""
     path = os.path.join(DIR, "resume.lock")
-    os.makedirs(DIR, exist_ok=True)
-    for _ in range(2):
-        try:
-            os.close(os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY))
-            return path
-        except FileExistsError:
-            try:
-                if now - os.path.getmtime(path) < 3600:
-                    return None
-                os.remove(path)
-            except OSError:
-                return None
-    return None
+    return RS.take_lock(path, lambda: RS.younger_than(path, 3600, now))
 
 
 def resume_status(pace, res_state, now):
-    """Is a resume due? {ready, key, reason, detail, r5}. ready True: pace.json shows a used-up 5-hour window (five_hour_used >= 100)
-    whose reset passed RESUME_DELAY ago and is not handled yet (key = that resets_at, recorded once). ready False: that window is
-    still full (or inside the grace): everything waits for it. ready None, every other case (pace.json missing or stale, or already
-    showing a newer window because a session went on): the transcripts decide (limit_stopped), each stop uuid at most once."""
-    u5, r5 = count(pace.get("five_hour_used")), count(pace.get("five_hour_resets_at"))
-    if r5 and u5 is not None and u5 >= 100 and now < r5 + FIVE_HOUR:
-        if now < r5 + RESUME_DELAY:
-            return {"ready": False, "key": None, "r5": r5, "reason": "resume-waiting",
-                    "detail": "5-hour window full, resets %s; resume check at %s" % (local_time(r5), local_time(r5 + RESUME_DELAY))}
-        if res_state.get("key") != int(r5):
-            return {"ready": True, "key": int(r5), "r5": r5, "reason": "resume", "detail": "the 5-hour window reset at %s" % local_time(r5)}
-    return {"ready": None, "key": None, "r5": r5, "reason": "resume-sessions",
-            "detail": "the limit stops are read from the transcripts"}
+    """Is a resume due? {ready, key, reason, detail, r5}. ready True: the 5-hour window that stopped work has reset and is not handled yet; False: it is
+    still full: everything waits for it; None: the transcripts decide (limit_stopped), each stop uuid at most once."""
+    return SE.resume_status(pace, res_state.get("key"), now, ("ready", "key", "reason", "detail"), ("resume", "resume-waiting", "resume-sessions"))
 
 
-def halt_reset(t, r5):
-    """When the 5-hour window of a stop at `t` resets: pace.json's r5 when the stop lies in that window; at the latest the start of a
-    newer window pace.json already shows (r5 - 5 h); otherwise at most 5 h after the stop."""
-    if r5 and r5 - FIVE_HOUR <= t < r5:
-        return r5
-    if r5 and t < r5 - FIVE_HOUR:
-        return min(t + FIVE_HOUR, r5 - FIVE_HOUR)
-    return t + FIVE_HOUR
+halt_reset = SE.halt_reset
 
 
 def limit_stopped(sessions, r5, now, warned=(), skip=(), all_=False):
     """Live terminal sessions still stopped by a 5-hour limit whose reset (+ RESUME_DELAY) has passed: idle, last assistant entry the
     429, not relayed for that stop yet (`warned` = stop uuids), not in `skip` (names). Stops older than RESUME_MAX_AGE are left
     alone. all_=True (dry run) lists the stops whose reset has not come yet too. Reads only the registry and a 64 KB tail per idle session."""
-    out, excluding = [], excluding_patterns()
-    for o in sessions:
-        if dropping_reason(o, excluding) or o["name"] in skip or o["status"] != "idle":
-            continue
-        d = limit_halt(o["path"])
-        if not d or d["uuid"] in warned or now - d["t"] > RESUME_MAX_AGE:
-            continue
-        reset = halt_reset(d["t"], r5)
-        if all_ or now >= reset + RESUME_DELAY:
-            out.append(dict(o, halt=d, reset=reset))
-    return sorted(out, key=lambda o: o["started"])[:RESUME_MAX_SESSION]
+    excluding = excluding_patterns()
+    return SE.limit_stopped(sessions, NAMES, r5, now, warned, lambda o: dropping_reason(o, excluding) or o["name"] in skip, lambda p: limit_halt(p), every=all_)
 
 
 def resume_message(o):
@@ -437,18 +339,10 @@ def resume_message(o):
 
 
 def wake_resume(stopped, res_state):
-    """Relay the resume message to every stopped session once; record each stop (uuid) in resume.json before the relay, so a crash or a
-    slow relay never sends it twice. Returns [(name, relay answer)]."""
-    warned = res_state.setdefault("warned", [])
-    result = []
-    for o in stopped:
-        warned.append(o["halt"]["uuid"])
-        del warned[:-50]
-        write_json(resume_path(), res_state)
-        answer = forward(o["name"], resume_message(o))
-        write_log("resume alarm: '%s' (stopped %s) -> %s" % (o["name"], local_time(o["halt"]["t"]), answer))
-        result.append((o["name"], answer))
-    return result
+    """Relay the resume message to every stopped session once; each stop (uuid) is recorded in resume.json before the relay.
+    Returns [(name, relay answer)]."""
+    return SE.wake(stopped, NAMES, res_state.setdefault("warned", []), lambda: write_json(resume_path(), res_state),
+                   lambda o: forward(o["name"], resume_message(o)), write_log)
 
 
 # ------------------------------------------------------------------ process helpers (lock, kill)
@@ -462,34 +356,10 @@ def _stop_handler(signum, frame):
 
 def _install_handlers():
     """SIGTERM/SIGINT/SIGHUP raise Stopped, so the run still stops its own session, records itself and frees the lock."""
-    for sig in ("SIGTERM", "SIGINT", "SIGHUP"):
-        if hasattr(signal, sig):
-            signal.signal(getattr(signal, sig), _stop_handler)
+    RS.on_signals(_stop_handler)
 
 
-def pid_live(pid):
-    if pid <= 0:
-        return False
-    if os.name == "nt":
-        try:
-            import ctypes
-            k = ctypes.windll.kernel32
-            h = k.OpenProcess(0x1000, False, pid)   # PROCESS_QUERY_LIMITED_INFORMATION
-            if not h:
-                return False
-            code = ctypes.c_ulong()
-            ok = k.GetExitCodeProcess(h, ctypes.byref(code))
-            k.CloseHandle(h)
-            return bool(ok) and code.value == 259    # STILL_ACTIVE
-        except Exception:
-            return False
-    try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
-        return False
-    except PermissionError:
-        return True
-    return True
+pid_live = RS.pid_live
 
 
 def read_lock():
@@ -497,45 +367,20 @@ def read_lock():
 
 
 def lock_live(now):
-    k = read_lock()
-    if not k:
-        return False
-    return pid_live(int(k.get("pid") or 0)) and now - (count(k.get("t")) or 0) < LOCK_MAX_AGE
+    return RS.record_live(read_lock(), now, LOCK_MAX_AGE, pid_live)
 
 
 def get_lock(now):
-    os.makedirs(DIR, exist_ok=True)
-    for _ in range(2):
-        try:
-            fd = os.open(LOCK, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
-        except FileExistsError:
-            if lock_live(now):
-                return False
-            try:
-                os.remove(LOCK)
-            except OSError:
-                return False
-            continue
-        with os.fdopen(fd, "w", encoding="utf-8") as f:
-            json.dump({"pid": os.getpid(), "t": int(now)}, f)
-        return True
-    return False
+    return RS.take_lock(LOCK, lambda: lock_live(now), {"pid": os.getpid(), "t": int(now)}) is not None
 
 
 def update_lock(**fields):
     """Add fields (the session that took the assignment) to our own lock."""
-    k = read_lock()
-    if k.get("pid") == os.getpid():
-        k.update(fields)
-        write_json(LOCK, k)
+    RS.update_own(LOCK, fields, read_json, write_json)
 
 
 def lock_release():
-    try:
-        if read_lock().get("pid") == os.getpid():
-            os.remove(LOCK)
-    except OSError:
-        pass
+    RS.release_own(LOCK, read_json)
 
 
 # ------------------------------------------------------------------ the pick (scripted: gh REST + tools/gh_board.py)
@@ -707,47 +552,17 @@ def create_label(dry=False):
 
 
 # ------------------------------------------------------------------ journal
-JOURNAL_RE = re.compile(r"^- \[\d\d:\d\d\] (DONE|WIP|SKIP|NOTE)(?: (.*))?$")
+JOURNAL_RE = RS.JOURNAL
 
 
 def journal_path(t):
-    return os.path.join(DIR, time.strftime("%Y-%m-%d", time.localtime(t)) + ".md")
+    return RS.day_journal(DIR, t)
 
 
-def add_journal(path, text_):
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    with open(path, "a", encoding="utf-8") as f:
-        f.write(text_)
-
-
-def journal_items(path, offset=0):
-    """[(kind, ref, text)] of the DONE/WIP/SKIP/NOTE lines written after byte `offset`."""
-    try:
-        with open(path, "rb") as f:
-            f.seek(offset)
-            data = f.read().decode("utf-8", errors="replace")
-    except OSError:
-        return []
-    out = []
-    for line in data.splitlines():
-        m = JOURNAL_RE.match(line.strip())
-        if not m:
-            continue
-        kind, rest = m.group(1), (m.group(2) or "").strip()
-        if kind == "NOTE":
-            out.append((kind, "", rest))
-        else:
-            ref, _, text = rest.partition(" | ")
-            out.append((kind, ref.strip(), text.strip()))
-    return out
-
-
-URL_RE = re.compile(r"^https://github\.com/([^/\s]+)/([^/\s]+)/(issues|pull)/(\d+)")
-
-
-def short_ref(url):
-    m = URL_RE.match(url or "")
-    return "%s#%s" % (m.group(2), m.group(4)) if m else None
+add_journal = RS.append
+journal_items = RS.journal_items
+URL_RE = RS.ITEM_URL
+short_ref = RS.short_ref
 
 
 # ------------------------------------------------------------------ live sessions: who gets the assignment
@@ -755,7 +570,7 @@ def short_ref(url):
 # entrypoint); its transcript is <config dir>/projects/<cwd with every non-alphanumeric char as '-'>/<sessionId>.jsonl, whose
 # `assistant` entries carry the model. Verified 01.11.2026 against the live sessions on this machine.
 MODEL_SCORE = {"opus": 58, "sonnet": 54, "fable": 49, "haiku": 40}   # AUTONOMY.md / crew-agents ladder (Artificial Analysis index)
-TRANSCRIPT_TAIL = 400_000
+TRANSCRIPT_TAIL = SE.MODEL_TAIL
 
 
 def session_dir():
@@ -763,173 +578,67 @@ def session_dir():
 
 
 def transcript_path(cwd, sid):
-    return os.path.join(CLAUDE, "projects", re.sub(r"[^A-Za-z0-9]", "-", cwd or ""), "%s.jsonl" % sid)
+    return SE.transcript_path(CLAUDE, cwd, sid)
 
 
-def last_model(path):
-    """`message.model` of the last assistant entry in the transcript's tail, or None (new session, no file)."""
-    try:
-        with open(path, "rb") as f:
-            f.seek(0, 2)
-            f.seek(max(0, f.tell() - TRANSCRIPT_TAIL))
-            data = f.read().decode("utf-8", errors="replace")
-    except OSError:
-        return None
-    model = None
-    for line in data.splitlines():
-        try:
-            e = json.loads(line)
-        except ValueError:
-            continue
-        m = e.get("message") if isinstance(e, dict) and e.get("type") == "assistant" else None
-        if isinstance(m, dict) and m.get("model") and not str(m["model"]).startswith("<"):
-            model = m["model"]
-    return model
+last_model = SE.last_model
 
 
 def model_score(model):
     """(ladder score, version tuple) of a model id: claude-opus-5-5 -> (58, (5, 5)). Unknown -> (-1, ()), ranked last."""
-    m = str(model or "").lower()
-    for family, score in MODEL_SCORE.items():
-        if family in m:
-            version = tuple(int(x) for x in re.findall(r"(?<!\d)\d{1,2}(?!\d)", m.split(family, 1)[1])[:2])
-            return score, version
-    return -1, ()
+    return SE.model_score(model, MODEL_SCORE)
 
 
 def read_sessions(model=True):
     """Every registered session whose process is alive: [{pid, name, sid, cwd, started, status, kind, entry, model, path}]. model=False skips
     the transcript read (the resume check needs only the registry and its own short tail read)."""
-    out = []
     try:
-        names = os.listdir(session_dir())
+        found = SE.entries(session_dir(), read_json)
     except OSError:
-        return out
-    for name in sorted(names):
-        if not name.endswith(".json"):
-            continue
-        d = read_json(os.path.join(session_dir(), name))
-        pid, sid = int(count(d.get("pid")) or 0), d.get("sessionId")
-        if not pid or not sid or not record_valid(d):     # dead, or a leftover file whose pid number was reused
-            continue
-        path = transcript_path(d.get("cwd"), sid)
-        out.append({"pid": pid, "name": d.get("name") or "", "sid": sid, "cwd": d.get("cwd") or "", "started": (count(d.get("startedAt")) or 0) / 1000.0,
-                    "status": d.get("status") or "", "kind": d.get("kind"), "entry": d.get("entrypoint"), "path": path,
-                    "model": last_model(path) if model else None})
-    return out
+        return []
+    return SE.live_sessions(found, NAMES, record_valid, transcript_path, last_model if model else None)
 
 
 def excluding_patterns():
     """Names the user keeps out of the assignment (shell patterns): LAST_WINDOW_EXCLUDING (comma list) and <last-window dir>/excluding.txt (one per line)."""
-    pattern = [x.strip() for x in (os.environ.get("LAST_WINDOW_EXCLUDING") or "").split(",") if x.strip()]
-    try:
-        with open(os.path.join(DIR, "excluding.txt"), encoding="utf-8") as f:
-            pattern += [s.strip() for s in f if s.strip() and not s.lstrip().startswith("#")]
-    except OSError:
-        pass
-    return pattern
+    return SE.excluded_names(os.environ.get("LAST_WINDOW_EXCLUDING"), os.path.join(DIR, "excluding.txt"))
 
 
 def dropping_reason(o, excluding, target=None):
-    """Why this session cannot take the assignment, or None. Only a person's terminal session (`cli`) qualifies: headless/SDK runs
-    (the old `claude -p` coordinator shows up as kind=interactive, entrypoint=sdk-cli) and last-window's own sessions never do."""
-    if target:                                   # test hook: exactly this name, nothing else is considered
-        return None if o["name"] == target and o["entry"] == "cli" else "not the test target"
-    if o["entry"] != "cli":
-        return "not a terminal session (%s)" % o["entry"]
-    if not o["name"]:
-        return "no name (cannot be addressed)"
-    if o["name"].lower().startswith("last-window"):
-        return "last-window's own session"
-    if any(fnmatch.fnmatchcase(o["name"].lower(), d.lower()) for d in excluding):
-        return "excluded by LAST_WINDOW_EXCLUDING / excluding.txt"
-    return None
+    """Why this session cannot take the assignment, or None (sessions.drop_reason). `target`: the test hook, exactly this name."""
+    return SE.drop_reason(o, NAMES, excluding, "last-window", "LAST_WINDOW_EXCLUDING / excluding.txt", target)
 
 
 def sort_candidates(sessions, excluding=(), target=None):
-    """(candidates best first, [(session, reason)] for the rest). Highest model score first, then the newer model version, then the
-    oldest session start. A name shared by several live sessions cannot be addressed and is dropped."""
-    candidate, dropped = [], []
-    for o in sessions:
-        n = dropping_reason(o, excluding, target)
-        (dropped if n else candidate).append((o, n) if n else o)
-    counts = {}
-    for o in candidate:
-        counts[o["name"]] = counts.get(o["name"], 0) + 1
-    unique = [o for o in candidate if counts[o["name"]] == 1]
-    dropped += [(o, "name shared by %d live sessions" % counts[o["name"]]) for o in candidate if counts[o["name"]] > 1]
-    unique.sort(key=lambda o: (-model_score(o["model"])[0], tuple(-x for x in (model_score(o["model"])[1] + (0, 0, 0))[:3]), o["started"]))
-    return unique, dropped
+    """(candidates best first, [(session, reason)] for the rest)."""
+    return SE.sort_candidates(sessions, NAMES, lambda o: dropping_reason(o, excluding, target), model_score)
 
 
 def session_table(sessions, excluding=(), target=None):
     candidate, dropped = sort_candidates(sessions, excluding, target)
-    now = TIME()
-    lines = []
-    for i, o in enumerate(candidate):
-        lines.append("  %s %-24s %-20s %-5s age %-7s" % ("-> " if i == 0 else "   ", o["name"][:24], (o["model"] or "model unknown")[:20], o["status"] or "?", duration_text(now - o["started"])))
-    for o, n in dropped:
-        lines.append("     %-24s %-20s %-5s excluded: %s" % (o["name"][:24] or "(no name)", (o["model"] or "-")[:20], o["status"] or "?", n))
-    return candidate, lines
+    return candidate, SE.table_lines(candidate, dropped, NAMES, TIME())
 
 
-def duration_text(secs):
-    secs = max(int(secs), 0)
-    return "%dd%02dh" % (secs // 86400, secs % 86400 // 3600) if secs >= 86400 else "%dh%02dm" % (secs // 3600, secs % 3600 // 60)
+duration_text = RS.duration_text
 
 
 # ------------------------------------------------------------------ delivery: the existing relay pattern
-FORWARD_RE = re.compile(r"\b(HANDOFF|MISSING)\b")
+RELAY_WORDS = ("HANDOFF", "MISSING")
 
 
 def forward_result(output):
     """'handoff' | 'missing' | None: the LAST answer word of the relay's output, with or without markdown (`**HANDOFF**`)."""
-    m = FORWARD_RE.findall(output or "")
-    return {"HANDOFF": "handoff", "MISSING": "missing"}[m[-1]] if m else None
+    return SR.relay_answer(output, RELAY_WORDS, ANSWERS)
 
 
 def forward(name, text_, time_overrun=None):
-    """Hand `text` to the live session named `name`. A cross-session message can only be sent from inside a Claude session, so a one-shot
-    headless Haiku does it with ListAgents + SendMessage (same pattern as ~/.claude/bin/stuck-watchdog.py and server-session.sh `forward`;
-    no direct CLI/IPC route exists: the per-session socket in cc-socks is undocumented). Returns:
-      'handoff'   the relay answered HANDOFF (sent; a busy target shows it only at the end of its current turn)
-      'missing'      a clear MISSING (no such session, not sent)
-      'error'     the relay could not run, or exited with an error and no answer word: nothing is known to be sent
-      'unknown' the relay timed out, or exited cleanly without an answer word: it MAY have sent, so nobody else may get the same text."""
-    prompt = ("You are only a message relay. Call ListAgents and find the live session whose name is exactly '%s' (there must be exactly one). "
-             "If it exists, call SendMessage to it with the text inside the <message> block below, verbatim, and nothing else. Do nothing else. "
-             "Finish with one single line: HANDOFF (sent) or MISSING (no such session or not sent).\n\n<message>\n%s\n</message>" % (name, text_))
-    command = [claude_path(), "-p", "--model", "haiku", "--tools", "SendMessage,ListAgents", "--allowedTools", "SendMessage,ListAgents",
-           "--strict-mcp-config", "--permission-mode", "bypassPermissions", "--no-session-persistence"]
-    secs = time_overrun or float(os.environ.get("LAST_WINDOW_ROLE_SEC") or 300)
-    try:
-        r = hidden.run(command, input=prompt, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=secs,
-                           cwd=HOME if os.path.isdir(HOME) else None,
-                           env=dict(os.environ, SKIP_REQUEST_LOG="1"))
-    except subprocess.TimeoutExpired:
-        write_log("relay to '%s' timed out after %g s: it may have sent" % (name, secs))
-        return "unknown"
-    except OSError as e:
-        write_log("relay to '%s' could not run: %s" % (name, type(e).__name__))
-        return "error"
-    result = forward_result(r.stdout)
-    last = (r.stdout.strip().splitlines() or ["?"])[-1].strip()
-    write_log("relay to '%s': %s%s -> %s" % (name, last[:80], "" if r.returncode == 0 else " (exit %s)" % r.returncode, result or "no answer word"))
-    if result:
-        return result
-    return "error" if r.returncode != 0 else "unknown"
+    """Hand `text` to the live session named `name` through a one-shot headless Haiku (session_run.relay): 'handoff' (sent), 'missing' (no such
+    session, not sent), 'error' (nothing is known to be sent) or 'unknown' (it MAY have sent, so nobody else may get the same text)."""
+    return SR.relay(name, text_, claude_path(), time_overrun or float(os.environ.get("LAST_WINDOW_ROLE_SEC") or 300), RELAY_WORDS, "message", ANSWERS,
+                    HOME, {"SKIP_REQUEST_LOG": "1"}, hidden.run, write_log)
 
 
-def read_transcript(path, offset):
-    """(new complete lines after byte `offset`, new offset)."""
-    try:
-        with open(path, "rb") as f:
-            f.seek(offset)
-            data = f.read()
-    except OSError:
-        return [], offset
-    last = data.rfind(b"\n") + 1
-    return [s.decode("utf-8", errors="replace") for s in data[:last].split(b"\n") if s], offset + last
+read_transcript = SE.new_lines
 
 
 # ------------------------------------------------------------------ the run
@@ -1007,226 +716,67 @@ def summary_message(marker, brief, journal, reset, person, mode="window"):
         "{{CHANNEL}}", status_channel()[0])
 
 
-def process_begin(pid):
-    """Start time of process `pid` as Claude Code writes it into the registry's `procStart` (Linux: field 22 of /proc/<pid>/stat,
-    clock ticks since boot; checked 01.11.2026 against every live entry), or None where it cannot be read (other systems)."""
-    try:
-        with open("/proc/%d/stat" % pid, encoding="ascii", errors="replace") as f:
-            st = f.read()
-        return st[st.rfind(")") + 2:].split()[19]
-    except (OSError, IndexError, ValueError):
-        return None
+process_begin = RS.process_begin
 
 
 def record_valid(d):
-    """A registry entry whose process is alive AND is the process that wrote it: a leftover file of a dead session whose pid number was
-    reused has a different procStart (compared only where both are known)."""
-    pid = int(count(d.get("pid")) or 0)
-    if not pid or not pid_live(pid):
-        return False
-    written, current = d.get("procStart"), process_begin(pid)
-    return written in (None, "") or current is None or str(written) == current
+    """A registry entry whose process is alive AND is the process that wrote it (run_state.same_process)."""
+    return RS.same_process(d, pid_live, process_begin)
 
 
-class Session:
+# What kit_core/session_run.py asks of this side; looked up at call time.
+HOST = types.SimpleNamespace(
+    now=lambda: TIME(), log=lambda text_: write_log(text_), entries=lambda: [d for _, d in SE.entries(session_dir(), read_json)], valid=lambda d: record_valid(d),
+    transcript=lambda cwd, sid: transcript_path(cwd, sid), send=lambda *a: forward(*a), wait=lambda: record_sec(), runs=lambda: os.path.join(DIR, "runs"),
+    kill=lambda pid: _taskkill(pid), pids=lambda sid: _sid_processes(sid), answers=ANSWERS,
+    # visible: a terminal tab opened on purpose for the person (they watch and answer in it): its window must stay visible
+    open_tab=lambda command: hidden.popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, visible=True))
+
+
+class Session(SR.Session):
     """A session the run follows: either an existing live session that received the assignment (`assignment`), or the one last-window
     starts itself (tmux on POSIX, a Windows Terminal tab on Windows)."""
+    host = HOST
+
     def __init__(self, name, sid=None, cwd=None, via="assignment"):
-        self.name, self.sid, self.cwd, self.via, self.pid = name, sid, cwd, via, None
-
-    @property
-    def path(self):
-        return transcript_path(self.cwd, self.sid)
-
-    def record(self):
-        """Registry entry of this session, or None when it is gone. Found by sessionId, else (once its pid is known) by the same pid and
-        name: `/clear` gives the same process a new sessionId and transcript, which the follow loop then reads (self.sid is updated)."""
-        inputs = []
-        for name in os.listdir(session_dir()) if os.path.isdir(session_dir()) else ():
-            if name.endswith(".json"):
-                inputs.append(read_json(os.path.join(session_dir(), name)))
-        for d in inputs:
-            if d.get("sessionId") == self.sid and record_valid(d):
-                self.pid = int(d["pid"])
-                return d
-        if self.pid:
-            for d in inputs:
-                if int(count(d.get("pid")) or 0) == self.pid and (d.get("name") or "") == self.name and d.get("sessionId") and record_valid(d):
-                    write_log("'%s' (pid %d) has a new session id %s (was %s)" % (self.name, self.pid, d["sessionId"], self.sid))
-                    self.sid = d["sessionId"]
-                    self.cwd = d.get("cwd") or self.cwd
-                    return d
-        return None
-
-    def live(self):
-        return self.record() is not None
-
-    def idle(self):
-        d = self.record()
-        return bool(d) and d.get("status") == "idle"
-
-    def message(self, text_, time_overrun=None):
-        """'handoff' | 'missing' | 'error' | 'unknown' (see forward)."""
-        return forward(self.name, text_, time_overrun)
-
-    def stop(self):
-        """Assigned sessions are the owner's: they are told to stop (message), never killed."""
+        super().__init__(name, sid, cwd, via)
 
 
 def record_sec():
     return float(os.environ.get("LAST_WINDOW_RECORD_SEC") or 120)
 
 
-class TmuxSession(Session):
+class TmuxSession(Session, SR.TmuxSession):
     def __init__(self, name, cwd):
         import uuid
         super().__init__(name, str(uuid.uuid4()), cwd, "tmux")
-        self.reason = None
 
-    def start(self, command, env):
-        """Detached tmux session running the interactive claude. `env` is passed with env(1) so it also reaches a pre-existing tmux server."""
-        tmux("kill-session", "-t", "=" + self.name)             # a leftover of a crashed wrapper under the same, own name
-        line = "exec env " + " ".join("%s=%s" % (k, shlex.quote(v)) for k, v in env.items()) + " " + " ".join(shlex.quote(x) for x in command)
-        rc, out = tmux("new-session", "-d", "-s", self.name, "-x", "220", "-y", "50", "-c", self.cwd, line)
-        if rc != 0:
-            raise OSError("tmux new-session: " + out.strip()[:200])
-
-    def live(self):
-        return tmux("has-session", "-t", "=" + self.name)[0] == 0
-
-    def screen(self):
-        return tmux("capture-pane", "-p", "-t", "=" + self.name + ":")[1]
-
-    def wait_record(self, secs=None):
-        """Wait until the started claude registered itself (it is then up and working on the brief). Meanwhile the one dialog the wrapper
-        answers is the folder trust ("Yes, I trust this folder": a folder Claude Code has not seen interactively asks it, and the folder
-        is the owner's own repos root, the cwd the coordinator always ran in; dialog text checked on Claude Code 2.1.316). Nothing else
-        is ever pressed: the bypass-permissions warning is the owner's decision (accept it once interactively, see INSTALL.md). Not
-        registered within LAST_WINDOW_RECORD_SEC (120 s): the pane goes to the log, the session is killed, self.reason says why."""
-        end_at = TIME() + (secs or record_sec())
-        bypass_seen = trust_answered = False
-        while True:
-            if self.record():
-                return True
-            if not self.live():
-                self.reason = "the session ended before it registered"
-                break
-            screen = self.screen()
-            if "I trust this folder" in screen and not trust_answered:
-                if re.search(r"[❯>]\s*(1\.\s*)?Yes, I trust", screen):
-                    tmux("send-keys", "-t", "=" + self.name + ":", "Enter")
-                    write_log("answered the folder-trust dialog of '%s' for %s" % (self.name, self.cwd))
-                    trust_answered = True
-                else:
-                    tmux("send-keys", "-t", "=" + self.name + ":", "Down")
-            elif "bypass" in screen.lower() and not bypass_seen:
-                bypass_seen = True
-                write_log("'%s' shows the bypass-permissions warning: not answered (accept it once in an interactive session)" % self.name)
-            if TIME() >= end_at:
-                self.reason = "not registered within %d s%s" % (secs or record_sec(), " (bypass-permissions warning on screen)" if bypass_seen else "")
-                break
-            time.sleep(1)
-        lines = [s.rstrip() for s in self.screen().splitlines() if s.strip()][-25:]
-        write_log("'%s' %s; its pane:" % (self.name, self.reason))
-        for s in lines:
-            write_log("  | " + s)
-        tmux("kill-session", "-t", "=" + self.name)             # no keys: a dialog must never be answered by the cutoff either
-        return False
-
-    def message(self, text_, time_overrun=None):
-        tmux("send-keys", "-t", "=" + self.name + ":", "-l", text_.replace("\n", " "))
-        time.sleep(0.5)
-        return "handoff" if tmux("send-keys", "-t", "=" + self.name + ":", "Enter")[0] == 0 else "error"
-
-    def stop(self):
-        """The cutoff: interrupt the turn, `/exit`, then kill the session (this is our own session)."""
-        if not self.live():
-            return
-        tmux("send-keys", "-t", "=" + self.name + ":", "Escape")
-        time.sleep(1)
-        tmux("send-keys", "-t", "=" + self.name + ":", "-l", "/exit")
-        time.sleep(0.5)
-        tmux("send-keys", "-t", "=" + self.name + ":", "Enter")
-        for _ in range(20):
-            if not self.live():
-                return
-            time.sleep(1)
-        tmux("kill-session", "-t", "=" + self.name)
+    def tmux(self, *args):
+        return tmux(*args)
 
 
 def _taskkill(pid):
-    hidden.run(["taskkill", "/T", "/F", "/PID", str(pid)], capture_output=True, timeout=30)
+    SR.taskkill(pid, hidden.run)
 
 
 def _sid_processes(sid):
-    """Windows: pids of the processes whose command line carries our own session id (the claude of a tab that never registered).
-    The id is a fresh uuid4 of this run, so this matches only our own claude; the PowerShell process itself is left out."""
-    if not re.fullmatch(r"[0-9a-f-]{36}", sid or ""):
-        return []
-    ps = ("Get-CimInstance Win32_Process -Filter \"CommandLine like '%%%s%%'\" | Where-Object { $_.ProcessId -ne $PID } | "
-          "ForEach-Object { $_.ProcessId }" % sid)
-    try:
-        r = hidden.run(["powershell", "-NoProfile", "-NonInteractive", "-Command", ps], capture_output=True, text=True, timeout=60,
-                      stdin=subprocess.DEVNULL)
-    except (OSError, subprocess.TimeoutExpired):
-        return []
-    return [int(x) for x in r.stdout.split() if x.isdigit()]
+    """Windows: pids of the processes whose command line carries our own session id."""
+    return SR.sid_processes(sid, hidden.run)
 
 
-class TabSession(Session):
-    """Windows: an interactive claude in a Windows Terminal tab (UNTESTED on Windows). The tab is not our child (wt.exe returns at once),
-    so it is followed through the session registry once it registered, and ended by pid after it was told to stop."""
+class TabSession(Session, SR.TabSession):
+    """Windows: an interactive claude in a Windows Terminal tab (UNTESTED on Windows), ended only by the pid it registered with."""
     def __init__(self, name, cwd):
         import uuid
         super().__init__(name, str(uuid.uuid4()), cwd, "tab")
-        self.reason = None
-
-    def start(self, command, env):
-        os.makedirs(os.path.join(DIR, "runs"), exist_ok=True)
-        cmd = os.path.join(DIR, "runs", "%s.cmd" % self.name)
-        with open(cmd, "w", encoding="utf-8", newline="\r\n") as f:
-            f.write("@echo off\r\ncd /d \"%s\"\r\n" % self.cwd)
-            for k, v in env.items():
-                f.write("set \"%s=%s\"\r\n" % (k, v.replace("%", "%%")))
-            f.write(subprocess.list2cmdline(command) + "\r\n")
-        wt = shutil.which("wt.exe")
-        command_wt = [wt, "-w", "0", "new-tab", "--title", self.name, "cmd", "/c", cmd] if wt else ["cmd", "/c", "start", self.name, "cmd", "/c", cmd]
-        # visible: a terminal tab opened on purpose for the person (they watch and answer in it): its window must stay visible
-        hidden.popen(command_wt, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, visible=True)
-
-    def wait_record(self, secs=None):
-        """The tab registers only after claude started in it: wait for it (LAST_WINDOW_RECORD_SEC, 120 s) before following it, so the
-        first follow pass does not mistake a starting tab for a closed one. Not registered: stop its claude (found by our session id)."""
-        end_at = TIME() + (secs or record_sec())
-        while not self.record():
-            if TIME() >= end_at:
-                self.reason = "not registered within %d s" % (secs or record_sec())
-                pids = _sid_processes(self.sid)
-                write_log("tab '%s' %s; stopping its claude: %s" % (self.name, self.reason, ", ".join(map(str, pids)) or "no process found"))
-                for pid in pids:
-                    _taskkill(pid)
-                return False
-            time.sleep(2)
-        return True
-
-    def stop(self):
-        if not getattr(self, "_stopped", False) and self.record() and self.pid:
-            self._stopped = True                    # once: the registry entry may outlive the killed process for a moment
-            _taskkill(self.pid)
 
 
 TMUX_SOCKET = "last-window"   # own tmux server (`tmux -L last-window`): never the user's server, and it lives and dies with the unit's cgroup
 
 
 def tmux(*args, timeout=30):
-    """Every tmux call of last-window goes to its own server socket: a server started here lives in the systemd unit's cgroup and is
-    killed with it, and the user's own tmux sessions (default socket) are never in that cgroup or touched."""
-    try:
-        r = hidden.run([os.environ.get("LAST_WINDOW_TMUX") or shutil.which("tmux") or "tmux", "-L", TMUX_SOCKET, *args], capture_output=True, text=True,
-                           encoding="utf-8", errors="replace", timeout=timeout, stdin=subprocess.DEVNULL)
-        return r.returncode, (r.stdout or "") + (r.stderr or "")
-    except (OSError, subprocess.TimeoutExpired) as e:
-        return -1, type(e).__name__
+    """(exit code, output) of a tmux call; every one of last-window goes to its own server socket (session_run.tmux)."""
+    return SR.tmux(os.environ.get("LAST_WINDOW_TMUX") or shutil.which("tmux") or "tmux", TMUX_SOCKET, args, timeout, hidden.run)
 
 
 ENV_KEYS = ("PATH", "HOME", "SSH_AUTH_SOCK", "CLAUDE_CONFIG_DIR", "GH_CONFIG_DIR", "XDG_CONFIG_HOME", "GIT_TERMINAL_PROMPT", "GIT_CONFIG_COUNT",
@@ -1234,17 +784,11 @@ ENV_KEYS = ("PATH", "HOME", "SSH_AUTH_SOCK", "CLAUDE_CONFIG_DIR", "GH_CONFIG_DIR
 
 
 def session_command(name, sid, brief):
-    """Interactive claude with the brief as the first prompt (the prompt goes first so an optional-value flag in LAST_WINDOW_ARGS, e.g.
-    `--remote-control NAME`, cannot swallow it). bypassPermissions like the owner's own sessions."""
-    command = [claude_path(), "Read %s and follow it. It is the last-window brief." % brief, "--name", name, "--session-id", sid,
-           "--permission-mode", "bypassPermissions"]
-    if os.environ.get("LAST_WINDOW_RC", "1") != "0":   # visible from claude.ai/code and the mobile app (verified 01.11.2026); LAST_WINDOW_RC=0 turns it off
-        command += ["--remote-control", name]
-    if os.environ.get("LAST_WINDOW_MODEL"):
-        command += ["--model", os.environ["LAST_WINDOW_MODEL"]]
-    if os.environ.get("LAST_WINDOW_ARGS"):
-        command += shlex.split(os.environ["LAST_WINDOW_ARGS"], posix=(os.name != "nt"))
-    return command
+    """Interactive claude with the brief as the first prompt. bypassPermissions like the owner's own sessions."""
+    # Remote Control: visible from claude.ai/code and the mobile app (verified 01.11.2026); LAST_WINDOW_RC=0 turns it off
+    remote = ["--remote-control", name] if os.environ.get("LAST_WINDOW_RC", "1") != "0" else []
+    return SR.session_command(claude_path(), "Read %s and follow it. It is the last-window brief." % brief, name, sid, remote,
+                              os.environ.get("LAST_WINDOW_MODEL"), os.environ.get("LAST_WINDOW_ARGS"))
 
 
 def time_present(reset, last_minutes):
@@ -1253,50 +797,17 @@ def time_present(reset, last_minutes):
 
 
 def hand_off(candidates, message_text, reset, last_minutes):
-    """Relay the assignment to the best candidate; the next candidate ONLY on a clear 'missing' or a relay 'error' (nothing was sent).
-    Returns (Session | None, status):
-      'handoff'   the relay answered HANDOFF: this session has it. The run stays with it even when the message does not show up in its
-                 transcript yet (a busy session receives it at the end of its turn); no other session and no fallback get it.
-      'unknown' the relay timed out or gave no answer word: it may have sent, so no other session and no fallback get it this run.
-      'missing'      no candidate took it: the fallback may start.
-      'reset'    the reset (or its last 10 minutes) came while candidates were tried: nothing more is handed out."""
-    for o in candidates[:3]:
-        if not time_present(reset, last_minutes):
-            write_log("reset is near (%s): no more candidates" % local_time(reset))
-            return None, "reset"
-        offset = os.path.getsize(o["path"]) if os.path.exists(o["path"]) else 0
+    """Relay the assignment to the best candidate (session_run.hand_off): (Session | None, 'handoff' | 'unknown' | 'missing' | 'reset')."""
+    def follow(o, offset):
         h = Session(o["name"], o["sid"], o["cwd"], "assignment")
-        h.pid = o.get("pid")
-        result = forward(o["name"], message_text)
-        if result == "handoff":
-            h.offset, h.handoff_t = offset, TIME()
-            return h, "handoff"
-        if result == "unknown":
-            write_log("relay to '%s' gave no clear answer: it may have sent, so no other session gets the assignment this run" % o["name"])
-            return None, "unknown"
-        write_log("assignment not sent to '%s' (%s); trying the next candidate" % (o["name"], result))
-    return None, "missing"
+        h.pid, h.offset, h.handoff_t = o.get("pid"), offset, TIME()
+        return h
+    return SR.hand_off(candidates, NAMES, reset, lambda: time_present(reset, last_minutes), lambda o: forward(o["name"], message_text), follow, ANSWERS, write_log)
 
 
 def _no_signal(step):
     """Run a cleanup step with SIGTERM/SIGINT/SIGHUP ignored, so a second signal (systemctl stop, Ctrl-C) cannot cut it short."""
-    old = {}
-    for name in ("SIGTERM", "SIGINT", "SIGHUP"):
-        if hasattr(signal, name):
-            try:
-                old[name] = signal.signal(getattr(signal, name), signal.SIG_IGN)
-            except (ValueError, OSError):      # not the main thread
-                pass
-    try:
-        step()
-    except Exception as e:
-        write_log("cleanup failed: %s: %s" % (type(e).__name__, e))
-    finally:
-        for name, f in old.items():
-            try:
-                signal.signal(getattr(signal, name), f)
-            except (ValueError, OSError, TypeError):
-                pass
+    RS.without_signals(step, write_log)
 
 
 def run_cmd(quota, status, picks, begin, attempt=None, mode="window", skip=()):
@@ -1561,8 +1072,7 @@ def clone_path():
     return os.environ.get("CLAUDE_SHARED_LAST_WINDOW_CLONE") or os.path.join(HOME, ".cache", "claude-shared-last-window")
 
 
-def cell(s):
-    return " ".join(str(s).replace("|", "/").split())
+cell = RS.cell
 
 
 def build_line(k):
