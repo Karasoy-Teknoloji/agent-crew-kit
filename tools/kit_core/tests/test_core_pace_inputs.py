@@ -25,7 +25,7 @@ class Folder(unittest.TestCase):
         self.root = d.name
 
     def path(self, name):
-        return os.path.join(self.root, name)
+        return os.path.join(self.root, *name.split("/"))
 
     def write(self, name, text):
         os.makedirs(os.path.dirname(self.path(name)), exist_ok=True)

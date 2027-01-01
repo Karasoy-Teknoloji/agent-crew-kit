@@ -177,7 +177,7 @@ class InputValues(unittest.TestCase):
         self.addCleanup(p.stop)
 
     def write(self, name, text):
-        path = os.path.join(self.base, name)
+        path = os.path.join(self.base, *name.split("/"))
         os.makedirs(os.path.dirname(path), exist_ok=True)
         with open(path, "w", encoding="utf-8") as f:
             f.write(text)

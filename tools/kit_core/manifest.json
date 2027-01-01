@@ -71,7 +71,7 @@
    "needs": []
   },
   "rule_build": {
-   "version": "1.0.0",
+   "version": "1.0.1",
    "files": [
     "rule_build.py",
     "tests/test_core_rule_build.py"
@@ -97,7 +97,7 @@
    "needs": []
   },
   "pace_inputs": {
-   "version": "1.0.0",
+   "version": "1.0.1",
    "files": [
     "pace_inputs.py",
     "tests/test_core_pace_inputs.py"

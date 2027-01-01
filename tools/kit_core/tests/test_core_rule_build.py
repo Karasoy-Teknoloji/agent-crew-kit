@@ -32,7 +32,7 @@ class Build(unittest.TestCase):
         (self.root / "garden" / "side.json").write_text(data if isinstance(data, str) else json.dumps(data), encoding="utf-8")
 
     def run_main(self, *argv):
-        with contextlib.redirect_stdout(io.TextIOWrapper(io.BytesIO(), encoding="utf-8")) as out:
+        with contextlib.redirect_stdout(io.TextIOWrapper(io.BytesIO(), encoding="utf-8", newline="")) as out:
             code = self.build.main("Title.\nMore.", argv)
             out.flush()
             return code, out.buffer.getvalue().decode("utf-8")
