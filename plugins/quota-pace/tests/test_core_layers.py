@@ -23,6 +23,7 @@ import cost_fx as FX  # noqa: E402
 import cost_incremental as CI  # noqa: E402
 import cost_parse as CP  # noqa: E402
 import cost_ratio as CR  # noqa: E402
+import cost_share as CS  # noqa: E402
 import install_common  # noqa: E402
 import pace_forecast as PF  # noqa: E402
 
@@ -604,6 +605,64 @@ class EfficiencyValues(unittest.TestCase):
             board.rates.return_value = ({"remaining": 49}, None)
             self.assertIsNone(CE.done_count("A", "2026-11-04", 1000 + 6 * 3600))
             self.assertEqual(log.call_args.args, ("no finished count: RuntimeError: GraphQL budget low (49)",))
+
+
+class RankingValues(unittest.TestCase):
+    """The field names, words, titles and number format of the daily row reach kit_core/ranking.py: the files of all machines are read by all of them."""
+    NUMBERS = {"d24": 1, "d7": 20, "d30": 300, "quota": 45, "plan": 200, "week_usd": 90, "commit": 4, "add": 1500, "delete": 6, "forecast": 80}
+    REST = {"date": "2026-12-20", "week": "2026-12-18", "reset": "2026-12-25 10:00", "mode": "PLENTY", "end_at": "enough", "forecast_time": "2026-12-20 09:00",
+            "slack": "open", "slack_last": "2026-12-20 09:30"}
+    ROW = ("| 2026-12-20 | 1 | 20 | 300 | 45 | $200 | 2026-12-18 | 90 | 1.0 | 2.0 | 3.0 | 4.0 | 5.0 | 5.0 | 4.0 | 3.0 | 2.0 | 1.0 | 4 | 1500 | 6 | 80 | "
+           "2026-12-25 10:00 | PLENTY | enough | 2026-12-20 09:00 | open | 2026-12-20 09:30 |")
+
+    FILLED = ROW
+
+    def record(self, **more):
+        fam = ("opus", "sonnet", "haiku", "fable", "other")
+        return {**self.NUMBERS, **self.REST, "usd": dict(zip(fam, (1.0, 2.0, 3.0, 4.0, 5.0))), "tok": dict(zip(fam, (5.0, 4.0, 3.0, 2.0, 1.0))), **more}
+
+    def test_a_row_keeps_its_cells_and_a_record_its_fields(self):
+        self.assertEqual(CS.build_line(self.record()), self.ROW)
+        got = CS.line_parse(self.ROW)
+        self.assertEqual({k: got[k] for k in self.record()}, self.record())
+        self.assertEqual([CS.line_parse(self.ROW.replace("| open |", "| %s |" % w))["slack"] for w in ['open', 'error', 'closed', 'missing'] + ["x"]], ['open', 'error', 'closed', 'missing'] + [None])
+        self.assertEqual([CS.line_parse(self.ROW.replace("$200", p))["plan"] for p in ("$100", "$20")], [100, None])
+        self.assertEqual(CS.line_parse(self.ROW + " later |") is not None, False)
+
+    def test_every_title_line_of_the_past_is_read(self):
+        cells = self.ROW.strip("|").split("|")
+        for width in (19, 21, 24, 26, 28):
+            with self.subTest(width=width):
+                self.assertIsNotNone(CS.line_parse("|" + "|".join(cells[:width]) + "|"))
+        self.assertIsNone(CS.line_parse("|" + "|".join(cells[:20]) + "|"))
+
+    def test_a_ranked_person(self):
+        rows = [self.record(date="2026-12-13", d7=10), self.record()]
+        got = CS.compute_ranking({"A": rows}, "2026-12-20")[0]
+        self.assertEqual({k: got[k] for k in ("person", "previous_d7", "last_date", "quota", "mode", "week_usd", "commit", "add")},
+                         {"person": "A", "previous_d7": 10, "last_date": "2026-12-20", "quota": 45, "mode": "PLENTY", "week_usd": 90, "commit": 4, "add": 1500})
+        self.assertEqual(CS.important_key(got)[:6], (45, 200, "PLENTY", 80, "enough", "open"))
+        before, after = [("B", CS.important_key(got)), ("A", CS.important_key(got))], [("A", CS.important_key({**got, "quota": 46, "mode": "TIGHT", "slack": "closed"}))]
+        self.assertEqual(CS.change_summary(before, after, "A"), ("rank 2→1 · mode PLENTY→TIGHT · quota 45%→46% · slack open→closed", True))
+        self.assertEqual(CS.change_summary(before, before, "nobody"), ("update", False))
+        plan = {"person": 1, "week": 1, "ratio": 2.0, "capacity": 200.0, "monthly": 6000 / 7.0, "plan_head": 30 / 7.0}
+        self.assertEqual(CS.compare_plan({"A": [self.record()]}), {200: plan})
+
+    def test_the_texts(self):
+        self.assertEqual((CS.line_text(1500, 6), CS.usd_bin_line(5, 1000, 1000)), ('+1.5K / −6', '$2.50'))
+        self.assertEqual([CS.trend_text(*x) for x in ((1, None), (100, 100), (110, 100))], ["new", "≈ same", "▲ +10%"])
+        self.assertEqual(CS.time_text(1_800_000_000), "15.01 11:00")
+
+    def test_a_first_row_covers_seven_days(self):
+        r = self.record(model_days={"2026-12-13": ({"opus": 7.0}, {}), "2026-12-12": ({"opus": 9.0}, {})}, mail="m", root="r")
+        with mock.patch.object(CS, "commits_and_lines", return_value=(1, 2, 3)) as git:
+            CS.apply_scope(r, [])
+        self.assertEqual((git.call_args.args, r["usd"], r["commit"], r["add"], r["delete"]), (("m", "r", 168), {"opus": 7.0}, 1, 2, 3))
+
+    def test_a_later_run_fills_in_what_the_row_of_the_day_lacks(self):
+        empty = CS.add_to_file("", "A", CS.build_line(self.record(commit=None)), "2026-12-20")
+        self.assertEqual(CS.add_to_file(empty, "A", self.FILLED, "2026-12-20"), empty.replace(CS.build_line(self.record(commit=None)), self.FILLED))
+        self.assertIn("A\n\n", empty)
 
 
 if __name__ == "__main__":

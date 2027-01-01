@@ -60,7 +60,9 @@ sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 from hidden_loader import hidden  # noqa: E402  (one hidden-launch helper)
 import settings  # noqa: E402  (the one config-key reader: env, ~/.config/claude-shared, <clone>/team-config)
 import runlog  # noqa: E402  (the rolling run log)
+from kit_core import ranking  # noqa: E402  the arithmetic of the ranking and the daily row
 import time
+import types
 
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))  # python -I does not add the script directory
 import cost_efficiency as V  # noqa: E402  weekly cost per finished work item (sidecar <person>.week.json, leaderboard section)
@@ -83,7 +85,7 @@ SAFE_GIT = ["-c", "core.fsmonitor=false", "-c", "core.hooksPath=" + os.devnull, 
 GIT_ENV = {**os.environ, "GIT_TERMINAL_PROMPT": "0", "GCM_INTERACTIVE": "never", "LC_ALL": "C"}
 SKIP = {"node_modules", "bin", "obj", "venv", "__pycache__"}
 
-_CHECK = re.compile(r"[\x00-\x1f\x7f-\x9f  ]")
+_CHECK = ranking.CONTROL
 
 
 
@@ -99,12 +101,7 @@ PEOPLE_PATH = setting_value("people-path", "CLAUDE_SHARED_PEOPLE", "plugins/quot
 REMOTE_MISSING = "shared repo not configured (CLAUDE_SHARED_REMOTE or ~/.config/claude-shared/remote; README, Configuration)"
 
 
-def clean_name(s, limit=30):
-    """A name safe to post: no control characters, no field separator, no @mention or markup, one line, capped."""
-    s = _CHECK.sub(" ", str(s or ""))
-    s = re.sub(r"[·|@<>`*_\[\]\\:./!#~&;()]", " ", s)    # separators, mentions, links/autolinks, refs, entities, markup
-    s = " ".join(s.split())
-    return s[:limit].strip()
+clean_name = ranking.clean_name
 
 
 def person_name():
@@ -256,10 +253,7 @@ def slack_text(status, last):
     return name if status == "missing" or time_ == "—" else "%s · %s" % (name, time_)
 
 
-def reset_text(s):
-    """`2026-11-01 12:00` -> `01.11 12:00`; "—" when empty."""
-    m = re.match(r"^\d{4}-(\d\d)-(\d\d) (\d\d:\d\d)$", s or "")
-    return "%s.%s %s" % (m.group(2), m.group(1), m.group(3)) if m else "—"
+reset_text = ranking.reset_text
 
 
 def weekly_quota(now=None):
@@ -537,9 +531,29 @@ EVERY_COLUMN = INTERIM3_COLUMN + EXTRA4_COLUMN
 OLD_TITLES = (COLUMNS, INTERIM_COLUMN, INTERIM2_COLUMN, INTERIM3_COLUMN)
 ENOUGH = "enough"
 SLACK_STATUSES = ("open", "error", "closed", "missing")   # running | running but the last poll failed (e.g. token expired) | installed, switched off | not installed
-MODE_RE = re.compile(r"^[A-Za-z0-9_-]{1,16}$")
-DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+MODE_RE = ranking.MODE
 DAY_NAMES = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
+# The field names of a record (rows and ranking), for kit_core/ranking.py
+NAMES = types.SimpleNamespace(
+    date="date", quota="quota", week="week", week_usd="week_usd", add="add", delete="delete", forecast="forecast", reset="reset", mode="mode", end_at="end_at",
+    forecast_time="forecast_time", slack_last="slack_last", model_days="model_days", person="person", previous_d7="previous_d7", last_date="last_date",
+    ratio="ratio", capacity="capacity", monthly="monthly", plan_head="plan_head")
+RK = ranking.Ranking(NAMES, MODELS, "other", PLANS, ENOUGH, SLACK_STATUSES, (*OLD_TITLES, EVERY_COLUMN))
+MIN_QUOTA = ranking.MIN_QUOTA
+_day = ranking.day
+_h = ranking.cell
+average = ranking.average
+model_family = RK.family
+model_distribution = RK.split
+line_text = RK.lines_text
+usd_bin_line = RK.usd_per_1000_lines
+build_line = RK.build
+compare_plan = RK.compare_plans
+week_table = RK.week_table
+day_pattern = RK.day_pattern
+model_summary = RK.model_sums
+compute_ranking = RK.rank
+important_key = RK.change_key
 
 
 def file_name(person):
@@ -547,25 +561,6 @@ def file_name(person):
     # Turkish locale data: the folding table is the Turkish alphabet.
     s = str(person).translate(str.maketrans("çğıöşüÇĞİÖŞÜ", "cgiosuCGIOSU")).lower()
     return re.sub(r"[^a-z0-9]+", "-", s).strip("-") or "person"
-
-
-def model_family(model):
-    m = str(model).lower()
-    for key, _ in MODELS:
-        if key in m:
-            return key
-    return "other"
-
-
-def model_distribution(record):
-    """({family: $}, {family: Mtoken}) of one daily record (all token kinds summed; Fable runs report $ only)."""
-    usd, tok = {}, {}
-    for m, v in ((record or {}).get("model") or {}).items():
-        f = model_family(m)
-        usd[f] = usd.get(f, 0.0) + float(v.get("usd", 0.0) or 0.0)
-        n = sum(int(v.get(k, 0) or 0) for k in ("in", "out", "cr", "cw5", "cw1h"))
-        tok[f] = tok.get(f, 0.0) + n / 1e6
-    return usd, tok
 
 
 def read_plan():
@@ -578,92 +573,16 @@ def read_plan():
 def week_usd(records, reset):
     """Dollars since the start of the current weekly-limit week (daily records from the local date of reset-7d; approximate)."""
     import cost_core as CK
-    since = CK.local_day(reset - 7 * 86400)
-    return int(round(sum(r.get("usd", 0.0) for d, r in records.items() if d >= since)))
-
-
-def _h(x, nd=1):
-    return "—" if x is None else ("%d" % x if isinstance(x, int) else "%.*f" % (nd, x))
-
-
-def _k(n):
-    """Compact number: 950, 12.3K, 1.2M."""
-    if n < 1000:
-        return "%d" % n
-    return "%.1f" % (n / 1000.0) + "K" if n < 1000000 else "%.1f" % (n / 1000000.0) + "M"
-
-
-def line_text(add, delete):
-    """`+12.3K / −4.1K`, or "—" when the rows carry no line figures."""
-    return "—" if add is None or delete is None else "+%s / −%s" % (_k(add), _k(delete))
-
-
-def usd_bin_line(d7, add, delete):
-    """7-day spend per 1000 changed lines (`$4.12`), or "—" without line figures."""
-    if add is None or delete is None or add + delete <= 0:
-        return "—"
-    return "$%.2f" % (d7 * 1000.0 / (add + delete))
-
-
-def build_line(r):
-    """The markdown table row of a record dict (see line_parse for the inverse)."""
-    h = [r["date"], "%d" % r["d24"], "%d" % r["d7"], "%d" % r["d30"], _h(r.get("quota")),
-         "$%d" % r["plan"] if r.get("plan") else "—", r.get("week") or "—", _h(r.get("week_usd"))]
-    fam = [a for a, _ in MODELS] + ["other"]
-    h += ["%.1f" % r["usd"].get(f, 0.0) for f in fam] + ["%.1f" % r["tok"].get(f, 0.0) for f in fam]
-    h += [_h(r.get("commit")), _h(r.get("add")), _h(r.get("delete"))]
-    h += [_h(r.get("forecast")), r.get("reset") or "—", r.get("mode") or "—"]
-    h += [r.get("end_at") or "—", r.get("forecast_time") or "—"]
-    h += [r.get("slack") or "—", r.get("slack_last") or "—"]
-    return "| " + " | ".join(h) + " |"
-
-
-def _count(s, kind=float):
-    try:
-        return kind(s)
-    except ValueError:
-        return None
+    return ranking.usd_since(records, CK.local_day(reset - 7 * 86400))
 
 
 def line_parse(line):
     """A table row back into a record dict, or None for anything else (header, separator, prose, a malformed row)."""
-    if not isinstance(line, str) or not line.startswith("| 20"):
-        return None
-    c = [x.strip() for x in line.strip().strip("|").split("|")]
-    if len(c) not in (len(COLUMNS), len(INTERIM_COLUMN), len(INTERIM2_COLUMN), len(INTERIM3_COLUMN), len(EVERY_COLUMN)) or not DATE_RE.match(c[0]):
-        return None
-    try:
-        datetime.date.fromisoformat(c[0])
-    except ValueError:
-        return None
-    d24, d7, d30 = (_count(c[i], int) for i in (1, 2, 3))
-    if None in (d24, d7, d30):
-        return None
-    fam = [a for a, _ in MODELS] + ["other"]
-    usd = {f: _count(c[8 + i]) or 0.0 for i, f in enumerate(fam)}
-    tok = {f: _count(c[13 + i]) or 0.0 for i, f in enumerate(fam)}
-    plan = _count(c[5].lstrip("$"), int)
-    return {"date": c[0], "d24": d24, "d7": d7, "d30": d30, "quota": _count(c[4], int), "plan": plan if plan in PLANS else None,
-            "week": c[6] if DATE_RE.match(c[6]) else None, "week_usd": _count(c[7], int), "usd": usd, "tok": tok,
-            "commit": _count(c[18], int),
-            "add": _count(c[19], int) if len(c) > 19 else None, "delete": _count(c[20], int) if len(c) > 20 else None,
-            "forecast": _count(c[21], int) if len(c) > 21 else None,
-            "reset": c[22] if len(c) > 22 and reset_text(c[22]) != "—" else None,
-            "mode": c[23] if len(c) > 23 and MODE_RE.match(c[23]) else None,
-            "end_at": c[24] if len(c) > 24 and (c[24] == ENOUGH or reset_text(c[24]) != "—") else None,
-            "forecast_time": c[25] if len(c) > 25 and reset_text(c[25]) != "—" else None,
-            "slack": c[26] if len(c) > 26 and c[26] in SLACK_STATUSES else None,
-            "slack_last": c[27] if len(c) > 27 and reset_text(c[27]) != "—" else None}
+    return RK.parse(line)[0]
 
 
 def file_lines(text):
-    """Records of a person's file, one per date (the first row of a date wins), oldest first."""
-    seen = {}
-    for s in (text or "").splitlines():
-        r = line_parse(s)
-        if r and r["date"] not in seen:
-            seen[r["date"]] = r
-    return [seen[t] for t in sorted(seen)]
+    return RK.records(text, line_parse)
 
 
 def file_title(person):
@@ -671,65 +590,18 @@ def file_title(person):
             "One row per day, added by the `cost --share` job (local Python, spends no model tokens). Do not edit by hand. "
             "Dollars = API list-price equivalent (not a bill). The model and token columns belong to the previous calendar day; "
             "Quota %% = weekly limit used, Week $ = dollars since the start of the limit week. Ranking: [RANKING.md](RANKING.md).\n\n"
-            "| %s |\n|%s\n" % (person, " | ".join(EVERY_COLUMN), "---|" * len(EVERY_COLUMN)))
+            "%s\n" % (person, RK.table_head()))
 
 
 def add_to_file(text, person, line, date, quota_update=False, instead=False):
-    """The person's file with `line` appended unless that date already has a row (so a second run the same day changes nothing).
-    quota_update (the status line's automatic share): a row of that date whose weekly % differs from the new row's is replaced in
-    place, so a date never gets a second row and the 7-day / week-over-week figures keep one row per day.
-    instead (the timer run that has already decided the change is real): the row of that date is replaced unconditionally, still in place."""
-    if not text or not text.strip():
-        text = file_title(person)
-    existing = [r for r in file_lines(text) if r["date"] == date]
-    if existing:
-        new_r = line_parse(line) or {}
-        empty = all(existing[0].get(k) is None for k in ("forecast", "reset", "mode", "end_at", "forecast_time"))
-        missing = (new_r.get("commit") is not None and (existing[0].get("commit") is None or new_r["commit"] > existing[0]["commit"])) or             (not sum(existing[0]["usd"].values()) and sum(new_r.get("usd", {}).values()) > 0)   # earlier run knew no repos / saw an idle day
-        end_at_empty = existing[0].get("end_at") is None and existing[0].get("forecast_time") is None and (new_r.get("end_at") or new_r.get("forecast_time"))
-        quota_different = quota_update and new_r.get("quota") is not None and new_r["quota"] != existing[0].get("quota")
-        if instead or (empty and any(new_r.get(k) is not None for k in ("forecast", "reset", "mode", "end_at", "forecast_time"))) or end_at_empty or missing or quota_different:   # a same-day row that this run can fill in
-            lines = text.split("\n")
-            i = next(i for i, x in enumerate(lines) if (line_parse(x) or {}).get("date") == date)
-            lines[i] = line
-            text = "\n".join(lines)
-            for old_cols in OLD_TITLES:
-                text = text.replace("| %s |\n|%s" % (" | ".join(old_cols), "---|" * len(old_cols)),
-                                      "| %s |\n|%s" % (" | ".join(EVERY_COLUMN), "---|" * len(EVERY_COLUMN)), 1)
-        return text
-    new = "| %s |\n|%s" % (" | ".join(EVERY_COLUMN), "---|" * len(EVERY_COLUMN))
-    for old_cols in OLD_TITLES:
-        text = text.replace("| %s |\n|%s" % (" | ".join(old_cols), "---|" * len(old_cols)), new, 1)   # an old header grows the new columns
-    return text.rstrip("\n") + "\n" + line + "\n"
-
-
-def scope_head(record, previous):
-    """First day this row covers: a row dated R covers R-1 (normally just yesterday), so today's row covers [latest earlier row
-    date .. yesterday] and a person's first row the last 7 days. One rule for the model split and for commits/lines."""
-    today = _day(record["date"])
-    earlier = [_day(r["date"]) for r in previous if _day(r["date"]) < today]
-    return max(earlier) if earlier else today - datetime.timedelta(days=7)
+    """The person's file with the row of a date (Ranking.add_to_file). quota_update: the status line's automatic share; instead: the timer run that
+    has already decided the change is real."""
+    return RK.add_to_file(text if text and text.strip() else file_title(person), line, date, line_parse, quota_update, instead)
 
 
 def apply_scope(record, previous):
-    """Fill the model columns and commits/lines of `record` for the days no earlier row of this person covers (nothing counted
-    twice; an idle yesterday no longer zeroes a new joiner's row)."""
-    today = _day(record["date"])
-    since = scope_head(record, previous)
-    days = record.get("model_days")
-    if days:
-        usd, tok = {}, {}
-        for g, (u, t) in days.items():
-            if since <= _day(g) < today:
-                for f, v in u.items():
-                    usd[f] = usd.get(f, 0.0) + v
-                for f, v in t.items():
-                    tok[f] = tok.get(f, 0.0) + v
-        record["usd"], record["tok"] = usd, tok
-    if record.get("mail") and record.get("root"):
-        cs = commits_and_lines(record["mail"], record["root"], max(1, (today - since).days) * 24)
-        if cs:
-            record["commit"], record["add"], record["delete"] = cs
+    """Fill the model columns and commits/lines of `record` for the days no earlier row of this person covers (Ranking.cover)."""
+    RK.cover(record, previous, lambda hours: commits_and_lines(record["mail"], record["root"], hours) if record.get("mail") and record.get("root") else None)
 
 
 def todays_record(person, today, now=None):
@@ -744,48 +616,13 @@ def todays_record(person, today, now=None):
     slack, slack_last = slack_inbox_status()
     yesterday = (datetime.date.fromisoformat(today) - datetime.timedelta(days=1)).isoformat()
     usd, tok = model_distribution(records.get(yesterday))
-    days = {}
-    for i in range(1, 8):   # per-day split of the last 7 days; one_attempt keeps only the days no earlier row of this person covered
-        g = (datetime.date.fromisoformat(today) - datetime.timedelta(days=i)).isoformat()
-        if g in records:
-            days[g] = model_distribution(records[g])
-    return {"model_days": days, "mail": mail, "root": root, "person": person, "date": today, "d24": d24, "d7": d7, "d30": d30, "quota": quota, "plan": read_plan(), "forecast": forecast, "reset": reset_, "mode": mode, "end_at": end_at, "forecast_time": forecast_time, "slack": slack, "slack_last": slack_last,
+    return {"model_days": RK.split_days(records, today), "mail": mail, "root": root, "person": person, "date": today, "d24": d24, "d7": d7, "d30": d30, "quota": quota, "plan": read_plan(), "forecast": forecast, "reset": reset_, "mode": mode, "end_at": end_at, "forecast_time": forecast_time, "slack": slack, "slack_last": slack_last,
             "week": CK.local_day(reset) if reset else None, "week_usd": week_usd(records, reset) if reset else None,
             "usd": usd, "tok": tok, "commit": cs[0] if cs else None,
             "add": cs[1] if cs else None, "delete": cs[2] if cs else None}
 
 
 # ------------------------------------------------------------------ the ranking and the plan comparison
-def _day(t):
-    return datetime.date.fromisoformat(t)
-
-
-def compute_ranking(person_lines, today):
-    """Rank by each person's 7-day $ in their latest row of the last 7 days. person_lines: {name: [records]}.
-    Trend = that 7g against the row dated 7 days earlier (±1 day, nearest). Commits = sum of the daily figures of the last 7 days."""
-    t0 = _day(today)
-    result = []
-    for person, ls in person_lines.items():
-        last7 = [k for k in ls if 0 <= (t0 - _day(k["date"])).days <= 6]
-        if not last7:
-            continue
-        last = last7[-1]
-        candidate = [(abs((_day(last["date"]) - _day(k["date"])).days - 7), k) for k in ls
-                if 6 <= (_day(last["date"]) - _day(k["date"])).days <= 8]
-        previous = min(candidate, key=lambda a: (a[0], a[1]["date"]))[1] if candidate else None
-        commits = [k["commit"] for k in last7 if k["commit"] is not None]
-        add = [k["add"] for k in last7 if k.get("add") is not None]
-        delete = [k["delete"] for k in last7 if k.get("delete") is not None]
-        result.append({"person": person, "d7": last["d7"], "previous_d7": previous["d7"] if previous else None, "last_date": last["date"],
-                      "quota": last["quota"], "plan": last["plan"],
-                      "forecast": last.get("forecast"), "reset": last.get("reset"), "mode": last.get("mode"), "end_at": last.get("end_at"), "forecast_time": last.get("forecast_time"), "week_usd": last["week_usd"],
-                      "slack": last.get("slack"), "slack_last": last.get("slack_last"),
-                      "commit": sum(commits) if commits else None,
-                      "add": sum(add) if add else None, "delete": sum(delete) if delete else None})
-    result.sort(key=lambda r: (-r["d7"], r["person"]))
-    return result
-
-
 MODE_ORDER = {"PLENTY": 0, "NORMAL": 1}   # pace modes that may take work; TIGHT and unknown modes never do
 
 
@@ -819,21 +656,7 @@ def work_order(person_lines, today, roles=None):
 
 
 def trend_text(d7, previous):
-    if not previous or previous <= 0:
-        return "new"
-    percent = int(round((d7 - previous) * 100.0 / previous))
-    if abs(percent) < 3:
-        return "≈ same"
-    return ("▲ +%d%%" if percent > 0 else "▼ %d%%") % percent
-
-
-def important_key(r):
-    """What makes a person's row count as changed for the timer run: weekly %, plan, pace mode, forecast %, the day the limit is
-    projected to run out (never the hour: the forecast moves it every few minutes), the Slack state word. Not part of it: the forecast
-    time, the Slack last-poll time, the rolling 24 h / 30 d dollars, the week-to-date dollars (all of them drift with the clock alone).
-    The 7-day dollars matter through the ranking (see order_key), not on their own."""
-    b = r.get("end_at")
-    return (r.get("quota"), r.get("plan"), r.get("mode"), r.get("forecast"), b if b in (None, ENOUGH) else b[:10], r.get("slack"))
+    return ranking.trend_text(d7, previous, "new", "≈ same")
 
 
 def order_key(person_lines, today):
@@ -845,105 +668,8 @@ def order_key(person_lines, today):
 def change_summary(previous, new, person):
     """(short text for the commit message, whether to tell the person) from two order_key lists: the rank move, mode, weekly %
     and Slack state of `person`. Telling = a rank or mode change; the other parts are only logged."""
-    def find(order):
-        for i, (name, k) in enumerate(order, 1):
-            if name == person:
-                return i, k
-        return None, None
-    (i0, k0), (i1, k1) = find(previous), find(new)
-    k0, k1 = k0 or (None,) * 6, k1 or (None,) * 6
-    part, news = [], False
-    if i0 != i1 and i1 is not None:
-        part.append("rank %s→%d" % (i0 if i0 else "—", i1))
-        news = True
-    if k0[2] != k1[2] and k1[2]:
-        part.append("mode %s→%s" % (k0[2] or "—", k1[2]))
-        news = True
-    if k0[0] != k1[0] and k1[0] is not None:
-        part.append("quota %s→%d%%" % ("%d%%" % k0[0] if k0[0] is not None else "—", k1[0]))
-    if k0[5] != k1[5] and k1[5]:
-        part.append("slack %s→%s" % (k0[5] or "—", k1[5]))
+    _, _, part, news = RK.change(previous, new, person, ("rank %s→%d", "mode %s→%s", "quota %s→%s", "slack %s→%s"), "%d%%")
     return " · ".join(part) or "update", news
-
-
-MIN_QUOTA = 10   # a week's $-per-% is only quoted once at least this much of the limit is used (small % are mostly rounding)
-
-
-def week_ratios(person_lines):
-    """[(name, week id, plan, $ per 1% of the weekly limit)]: the latest row of each person-week with quota >= MIN_QUOTA."""
-    result = []
-    for person, ls in person_lines.items():
-        last = {}
-        for k in ls:
-            if k["week"] and k["plan"] and k["quota"] is not None and k["quota"] >= MIN_QUOTA and k["week_usd"] is not None:
-                last[k["week"]] = k
-        result += [(person, h, k["plan"], k["week_usd"] / float(k["quota"])) for h, k in last.items()]
-    return result
-
-
-def average(x):
-    return sum(x) / len(x) if x else None
-
-
-def compare_plan(person_lines):
-    """{plan: {person, week, ratio, capacity, monthly, plan_head}}: per plan the mean $ per 1% of the weekly limit, the implied weekly
-    capacity at 100% ($), its monthly equivalent (x30/7) and that per plan dollar. Plans without data are absent."""
-    groups = {}
-    for person, _h_, plan, ratio in week_ratios(person_lines):
-        g = groups.setdefault(plan, {"person": set(), "ratios": []})
-        g["person"].add(person)
-        g["ratios"].append(ratio)
-    out = {}
-    for plan, g in groups.items():
-        ratio = average(g["ratios"])
-        out[plan] = {"person": len(g["person"]), "week": len(g["ratios"]), "ratio": ratio, "capacity": ratio * 100,
-                     "monthly": ratio * 100 * 30 / 7.0, "plan_head": ratio * 100 * 30 / 7.0 / plan}
-    return out
-
-
-def week_table(person_lines):
-    """{week id: {plan: mean $ per 1%}}."""
-    t = {}
-    for _k, week, plan, ratio in week_ratios(person_lines):
-        t.setdefault(week, {}).setdefault(plan, []).append(ratio)
-    return {h: {p: average(v) for p, v in d.items()} for h, d in t.items()}
-
-
-def day_pattern(person_lines):
-    """{(plan, weekday 0=Mon): $ per 1% of the weekly limit that day}: from consecutive rows of one limit week, the growth of
-    week-to-date $ over the growth of the limit %. The usage day is the day before the later row's date. Days with < 3 points of
-    limit growth in total are left out."""
-    add_up = {}
-    for ls in person_lines.values():
-        for a, b in zip(ls, ls[1:]):
-            if ((_day(b["date"]) - _day(a["date"])).days != 1 or not b["plan"] or a["week"] != b["week"] or not b["week"]
-                    or None in (a["quota"], b["quota"], a["week_usd"], b["week_usd"])):
-                continue
-            min_, du = b["quota"] - a["quota"], b["week_usd"] - a["week_usd"]
-            if min_ < 0 or du < 0:
-                continue
-            g = (_day(a["date"])).weekday()
-            t = add_up.setdefault((b["plan"], g), [0, 0])
-            t[0] += du
-            t[1] += min_
-    return {k: v[0] / float(v[1]) for k, v in add_up.items() if v[1] >= 3}
-
-
-def model_summary(person_lines, today):
-    """{name: ({family: $}, {family: Mtok})} over the rows of the last 7 days (each row = the previous calendar day)."""
-    t0 = _day(today)
-    out = {}
-    for person, ls in person_lines.items():
-        u, t = {}, {}
-        for k in ls:
-            if 0 <= (t0 - _day(k["date"])).days <= 6:
-                for f, v in k["usd"].items():
-                    u[f] = u.get(f, 0.0) + v
-                for f, v in k["tok"].items():
-                    t[f] = t.get(f, 0.0) + v
-        if u:
-            out[person] = (u, t)
-    return out
 
 
 MEDAL = {1: "🥇", 2: "🥈", 3: "🥉"}
@@ -952,12 +678,7 @@ MODEL_NAMES = [(a, name) for a, name in MODELS] + [("other", "Other")]
 
 def time_text(t):
     """'dd.mm HH:MM' (Istanbul time, UTC+3 on every machine) of an epoch or ISO string; '—' when unknown."""
-    try:
-        if isinstance(t, str):
-            t = datetime.datetime.fromisoformat(t).timestamp()
-        return datetime.datetime.fromtimestamp(t, TR).strftime("%d.%m %H:%M")
-    except (TypeError, ValueError, OSError):
-        return "—"
+    return ranking.time_text(t, TR)
 
 
 MODE_RANK = {"PLENTY": 0, "NORMAL": 1, "TIGHT": 2}

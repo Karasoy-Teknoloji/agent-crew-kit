@@ -194,6 +194,14 @@
     "tests/test_core_cost_efficiency.py"
    ],
    "needs": []
+  },
+  "ranking": {
+   "version": "1.0.0",
+   "files": [
+    "ranking.py",
+    "tests/test_core_ranking.py"
+   ],
+   "needs": []
   }
  }
 }
