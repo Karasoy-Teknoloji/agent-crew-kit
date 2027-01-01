@@ -39,6 +39,7 @@ EVENTS = ("SessionStart", "UserPromptSubmit")
 FILES = [
     ("../../tools/kit_core/__init__.py", "bin/kit_core/__init__.py", "both"),
     ("../../tools/kit_core/pace_math.py", "bin/kit_core/pace_math.py", "both"),     # the arithmetic of bin/pace_forecast.py
+    ("../../tools/kit_core/pace_inputs.py", "bin/kit_core/pace_inputs.py", "both"),     # its input files: history, activity index, plan, lock
     ("bin/pace_forecast.py", "bin/pace_forecast.py", "both"),
     ("bin/pace-hook.py", "bin/pace-hook.py", "both"),
     ("statusline.ps1", "statusline.ps1", "win"),
@@ -57,6 +58,9 @@ FILES = [
 COST_FILES = [
     ("../../tools/kit_core/usage_price.py", "bin/kit_core/usage_price.py", "both"),     # the prices and the cost formula of bin/cost_parse.py
     ("../../tools/kit_core/transcripts.py", "bin/kit_core/transcripts.py", "both"),     # its transcript reader (imports usage_price.py)
+    ("../../tools/kit_core/cost_scan.py", "bin/kit_core/cost_scan.py", "both"),     # bin/cost_core.py: the sums per transcript and their cache
+    ("../../tools/kit_core/cost_records.py", "bin/kit_core/cost_records.py", "both"),     # its daily and hourly records (imports cost_scan.py)
+    ("../../tools/kit_core/cost_views.py", "bin/kit_core/cost_views.py", "both"),     # its views and windows
     ("bin/cost.py", "bin/cost.py", "both"),
     ("bin/cost_core.py", "bin/cost_core.py", "both"),
     ("bin/cost_parse.py", "bin/cost_parse.py", "both"),
@@ -64,6 +68,7 @@ COST_FILES = [
     ("bin/cost_share.py", "bin/cost_share.py", "both"),
     ("../../tools/runlog.py", "bin/runlog.py", "both"),     # the rolling run log of the scheduled job (a clone install finds it in tools/)
     ("../../tools/settings.py", "bin/settings.py", "both"),   # the one config-key reader of cost_share / cost_ratio / last_window
+    ("../../tools/kit_core/cost_tail.py", "bin/kit_core/cost_tail.py", "both"),     # how bin/cost_incremental.py follows a transcript
     ("bin/cost_incremental.py", "bin/cost_incremental.py", "both"),
     ("bin/cost_ratio.py", "bin/cost_ratio.py", "both"),
     ("../../tools/kit_core/fx.py", "bin/kit_core/fx.py", "both"),     # the rules of bin/cost_fx.py

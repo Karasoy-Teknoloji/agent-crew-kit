@@ -2,6 +2,7 @@
 What the modules themselves do is tested in tools/kit_core/tests.
 Run: python3 -I -m unittest discover -s plugins/quota-pace/tests -p 'test_core_layers.py'"""
 import ast
+import datetime
 import json
 import os
 import shutil
@@ -16,7 +17,9 @@ from unittest import mock
 PLUG = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 sys.path[:0] = [PLUG, os.path.join(PLUG, "bin"), os.path.join(PLUG, "tests")]
 from copy_install import copy_bin  # noqa: E402
+import cost_core as CC  # noqa: E402
 import cost_fx as FX  # noqa: E402
+import cost_incremental as CI  # noqa: E402
 import cost_parse as CP  # noqa: E402
 import install_common  # noqa: E402
 import pace_forecast as PF  # noqa: E402
@@ -159,6 +162,56 @@ class ForecastValues(unittest.TestCase):
             self.assertTrue(PF.run_selftest(), out.call_args_list)
 
 
+class InputValues(unittest.TestCase):
+    """The paths, variables and defaults of the plugin reach kit_core/pace_inputs.py."""
+
+    def setUp(self):
+        self.base = tempfile.mkdtemp(prefix="core-inputs-")
+        self.addCleanup(shutil.rmtree, self.base, True)
+        keep = {k: v for k, v in os.environ.items() if k not in ("PACE_TARGET_HOURS", "PACE_TARGET_PERCENT")}
+        p = mock.patch.dict(os.environ, keep, clear=True)
+        p.start()
+        self.addCleanup(p.stop)
+
+    def write(self, name, text):
+        path = os.path.join(self.base, name)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(text)
+        return path
+
+    def test_the_defaults_and_limits_of_the_targets(self):
+        self.assertEqual([PF.target_hours_setting(p) for p in ({}, {"target_hours": 80}, {"target_hours": 200, "max_target_hours": 500})], [5.0, 72.0, 96.0])
+        self.assertEqual([PF.target_percent_setting(p) for p in ({}, {"target_percent": 1}, {"target_percent": 200})],
+                         [(100.0, False), (50.0, True), (100.0, True)])
+
+    def test_the_variables_come_before_the_plan(self):
+        os.environ.update({"PACE_TARGET_HOURS": "3", "PACE_TARGET_PERCENT": "80"})
+        self.assertEqual((PF.target_hours_setting({"target_hours": 4}), PF.target_percent_setting({"target_percent": 90})), (3.0, (80.0, True)))
+
+    def test_the_files_of_the_claude_folder(self):
+        now = 1_800_000_000
+        self.write("pace-history.csv", "ts,week_used,five_hour_used,week_resets_at,five_hour_resets_at,host\n%d,10,,%d,,h\n" % (now - 9000, now + 86400))
+        self.write("pace-plan.json", '{"target_hours": 2}')
+        self.write("pace.json", '{"week_used": 12, "week_resets_at": %d}' % (now + 86400))
+        self.write("pace-activity-peer.json", '{"bins": [%d], "weeks": {"%d": 70}}' % (now // 600, now - 6 * 86400))
+        log = self.write("projects/p/s.jsonl", '{"type": "assistant", "timestamp": "2027-01-15T07:00:00Z", "message": {"usage": {}}}\n')
+        d = PF.compute_forecast(self.base, now=now)
+        self.assertEqual((d["week_used"], d["target_hours"], d["data"]["history_rows"], d["data"]["peer_only_bins"], d["data"]["last_week_used"]), (12.0, 2.0, 1, 1, 70.0))
+        with open(os.path.join(self.base, "pace-activity.json"), encoding="utf-8") as f:
+            index = json.load(f)
+        self.assertEqual((list(index["files"]), index["bins"]), ([log], [1_799_996_400 // 600]))
+        self.assertEqual(PF.lock_path(self.base), os.path.join(self.base, "pace-forecast.lock"))
+
+    def test_the_lock_is_gone_after_a_failed_run_too(self):
+        home = os.path.join(self.base, ".claude")
+        os.makedirs(home)
+        with mock.patch.dict(os.environ, {"HOME": self.base, "USERPROFILE": self.base}), mock.patch.object(PF, "compute_forecast", side_effect=ValueError):
+            with self.assertRaises(SystemExit):
+                PF.main([])
+        self.assertEqual(os.listdir(home), ["pace-forecast.log"])
+
+
 class RateValues(unittest.TestCase):
     """The cache path, its field names and the user agent of the plugin reach kit_core/fx.py."""
     XML = '<Tarih_Date Tarih="02.01.2027"><Currency CurrencyCode="USD"><ForexSelling>%s</ForexSelling></Currency></Tarih_Date>'
@@ -191,6 +244,41 @@ class RateValues(unittest.TestCase):
         code = "import sys; sys.path.insert(0, %r); import cost_fx; print(cost_fx.FILE)" % os.path.join(PLUG, "bin")
         r = subprocess.run([sys.executable, "-I", "-c", code], capture_output=True, text=True, env={**os.environ, "CLAUDE_CONFIG_DIR": "cfg"}, timeout=60)
         self.assertEqual(r.stdout.strip(), os.path.join("cfg", "cost", "fx.json"), r.stderr)
+
+
+class TailValues(unittest.TestCase):
+    """The folder, field names and version of the plugin's state files reach kit_core/cost_tail.py."""
+
+    def setUp(self):
+        self.root = tempfile.mkdtemp(prefix="core-tail-")
+        self.addCleanup(shutil.rmtree, self.root, True)
+        self.file = os.path.join(self.root, "t.jsonl")
+        price = CP.Price({"models": {"m": {"in": 1.0, "out": 1e6, "read": 1.0}}})
+        for name, value in (("DIR", os.path.join(self.root, "agent")), ("_price", price)):
+            p = mock.patch.object(CI, name, value)
+            p.start()
+            self.addCleanup(p.stop)
+        rows = [{"type": "assistant", "effort": "high", "message": {"id": k, "model": "m", "usage": {"output_tokens": n}}} for k, n in (("a", 2), ("b", 3))]
+        with open(self.file, "w", encoding="utf-8") as f:
+            f.write("".join(json.dumps(x) + "\n" for x in (rows[0], {"type": "user", "message": {"content": "go"}}, rows[1])))
+
+    def test_the_state_files_keep_their_names_and_fields(self):
+        self.assertEqual((CI.total(self.file, "one"), CI.turn_total(self.file, "one")), (5.0, 3.0))
+        self.assertEqual(sorted(os.listdir(CI.DIR)), ["main-one.json", "one.json"])
+        with open(os.path.join(CI.DIR, "main-one.json"), encoding="utf-8") as f:
+            self.assertEqual(f.read(), '{"v":2,"off":%d,"usd":2.0,"open":{"ts":0.0,"model":"m","k":"%s","in":0,"out":3,"cr":0,"_cc":0,"_w1":0,"_w5":0,"adv":[]},'
+                                       '"closed":["%s"],"unpriced":0,"turn0":2.0}' % (os.path.getsize(self.file), CP.key_summary("b"), CP.key_summary("a")))
+
+    def test_a_state_on_disk_is_read_on(self):
+        os.makedirs(CI.DIR)
+        with open(CI._status_path("one"), "w", encoding="utf-8") as f:
+            json.dump({"v": 2, "off": os.path.getsize(self.file), "usd": 40.0, "open": None, "closed": [], "unpriced": 0, "turn0": 30.0}, f)
+        self.assertEqual(CI.total(self.file, "one"), 40.0)
+
+    def test_the_folder(self):
+        code = "import sys; sys.path.insert(0, %r); import cost_incremental as c; print(c.DIR)" % os.path.join(PLUG, "bin")
+        r = subprocess.run([sys.executable, "-I", "-c", code], capture_output=True, text=True, env={**os.environ, "CLAUDE_CONFIG_DIR": "cfg"}, timeout=60)
+        self.assertEqual(r.stdout.strip(), os.path.join("cfg", "cost", "agent"), r.stderr)
 
 
 class CostValues(unittest.TestCase):
@@ -254,6 +342,196 @@ class CostValues(unittest.TestCase):
 
     def test_the_parser_version_is_that_of_the_caches_on_disk(self):
         self.assertEqual(CP.VERSION, 2)
+
+
+class CoreValues(unittest.TestCase):
+    """The names, words, versions and paths of the plugin reach kit_core/cost_scan.py, cost_records.py and cost_views.py. Files with them are on
+    disk: the texts below are those of version 2 of the records and version 6 of the cache, and a changed name would lose the history."""
+    NOW = 1_800_000_000   # 2027-01-15 08:00 UTC
+    RESULT = {
+        "cache": [
+            {
+                "key": "6|bd8834ac66ce45572319dac094f81618|ao2",
+                "files": {
+                    "p/s1/subagents/agent-1.jsonl": {
+                        "main": False, "proj": "p", "sid": "s1", "type": "unknown", "first": "2027-01-15",
+                        "day": {"2027-01-15": {"model": {"claude-a-1": [1, 4, 0, 0, 0, 0, 4.0]}, "adv": {}}}, "hour": {"499998": [{"claude-a-1": 4.0}, 0.0]},
+                        "min": {"29999880": 4.0}, "unpriced": 0, "hx": "", "t0": 1799992800.0, "t1": 1799992800.0, "fork": False, "ids": ["44f258323334"],
+                    },
+                    "p/s1.jsonl": {
+                        "main": True, "proj": "p", "sid": "s1", "type": "", "first": "2027-01-13",
+                        "day": {
+                            "2027-01-15": {"model": {"claude-a-1": [1, 2, 0, 0, 0, 0, 2.0]}, "adv": {"claude-a-2": [1, 3.0, 3, 0, 0, 0, 0]}},
+                            "2027-01-13": {"model": {"other": [1, 5, 0, 0, 0, 0, 0.0]}, "adv": {}},
+                        },
+                        "hour": {"499999": [{"claude-a-1": 2.0, "claude-a-2": 3.0}, 3.0], "499951": [{}, 0.0]}, "min": {"29999940": 5.0}, "unpriced": 5, "hx": "",
+                        "t0": 1799823600.0, "t1": 1799996400.0, "fork": False, "ids": ["923192dea76b", "d588d51b6c2c"],
+                    },
+                },
+            },
+        ],
+        "daily": [
+            {
+                "n": 1, "in": 5, "v": 2, "day": "2027-01-13", "main": {"n": 1, "in": 5}, "model": {"other": {"n": 1, "in": 5}}, "type": {"main": {"n": 1, "in": 5}},
+                "project": {"p": {"n": 1, "in": 5}}, "unpriced": 5,
+            },
+            {
+                "usd": 9.0, "n": 2, "in": 6, "v": 2, "day": "2027-01-15", "adv": {"usd": 3.0, "n": 1}, "main": {"usd": 5.0, "n": 1, "in": 2},
+                "sub": {"usd": 4.0, "n": 1, "in": 4}, "model": {"claude-a-1": {"usd": 6.0, "n": 2, "in": 6}, "claude-a-2": {"usd": 3.0, "in": 3}},
+                "type": {"unknown": {"usd": 4.0, "n": 1, "in": 4, "runs": 1}, "main": {"usd": 5.0, "n": 1, "in": 2}}, "project": {"p": {"usd": 9.0, "n": 2, "in": 6}},
+                "session": {"s1": 9.0}, "agent_runs": 1,
+            },
+        ],
+        "hourly": [
+            {"model": {}, "h": 499951, "hour": "2027-01-13T10"}, {"usd": 4.0, "sub": 4.0, "model": {"claude-a-1": 4.0}, "h": 499998, "hour": "2027-01-15T09"},
+            {"usd": 5.0, "main": 5.0, "adv": 3.0, "model": {"claude-a-1": 2.0, "claude-a-2": 3.0}, "h": 499999, "hour": "2027-01-15T10"},
+        ],
+        "status": [{"t": 1800000000, "days": {"2027-01-15": 9.0, "2027-01-13": 0.0}, "e": 499951, "hour": {"499998": 4.0, "499999": 5.0}}],
+        "views": {
+            "created": "2027-01-15T11:00:00+03:00", "time_zone": "Europe/Istanbul", "today": "2027-01-15",
+            "note": "API list-price equivalent (USD), not a subscription bill. Advisor calls included. No prompt or title text.",
+            "scope": {"first_day": "2027-01-13", "last_day": "2027-01-15", "active_days": 2}, "top_sessions": [{"id": "s1", "date": "2027-01-15", "usd": 9.0}],
+            "day": {
+                "period": "day",
+                "lines": [
+                    {
+                        "key": "2027-01-13", "label": "13.01 Wed", "start": "2027-01-13", "end": "2027-01-13", "active_days": 1, "partial": False, "usd": 0.0,
+                        "usd_day": 0.0, "request": 1, "tok": {"in": 5, "out": 0, "cr": 0, "cw5": 0, "cw1h": 0}, "hit": 0.0, "session_count": 0, "agent_runs": 0,
+                        "advisor": {"usd": 0.0, "n": 0}, "main": {"usd": 0.0, "n": 1}, "sub": {"usd": 0.0, "n": 0},
+                        "model": {"other": {"usd": 0.0, "n": 1, "in": 5, "out": 0, "cr": 0, "cw5": 0, "cw1h": 0, "hit": 0.0}}, "project": {"p": {"usd": 0.0, "n": 1}},
+                        "top_sessions": [], "unpriced_token": 5, "type": {"main": {"usd": 0.0, "n": 1}},
+                    },
+                    {
+                        "key": "2027-01-15", "label": "15.01 Fri", "start": "2027-01-15", "end": "2027-01-15", "active_days": 1, "partial": True, "usd": 9.0,
+                        "usd_day": 9.0, "request": 2, "tok": {"in": 6, "out": 0, "cr": 0, "cw5": 0, "cw1h": 0}, "hit": 0.0, "session_count": 1, "agent_runs": 1,
+                        "advisor": {"usd": 3.0, "n": 1}, "main": {"usd": 5.0, "n": 1}, "sub": {"usd": 4.0, "n": 1},
+                        "model": {
+                            "claude-a-1": {"usd": 6.0, "n": 2, "in": 6, "out": 0, "cr": 0, "cw5": 0, "cw1h": 0, "hit": 0.0},
+                            "claude-a-2": {"usd": 3.0, "n": 0, "in": 3, "out": 0, "cr": 0, "cw5": 0, "cw1h": 0, "hit": 0.0},
+                        },
+                        "project": {"p": {"usd": 9.0, "n": 2}}, "top_sessions": [{"id": "s1", "date": "2027-01-15", "usd": 9.0}],
+                        "type": {"main": {"usd": 5.0, "n": 1}, "unknown": {"usd": 4.0, "n": 1, "runs": 1}},
+                    },
+                ],
+                "summary": {
+                    "period_count": 2, "full_period_count": 1, "no_full_period": False, "total_usd": 9.0, "active_days": 2, "avg_active_day_usd": 4.5,
+                    "avg_period_usd": 0.0, "avg_period_note": "today excluded", "busiest": {"label": "13.01 Wed", "usd": 0.0},
+                    "cheapest": {"label": "13.01 Wed", "usd": 0.0}, "cheapest_note": "today excluded", "pool_count": 1,
+                },
+            },
+            "week": {
+                "period": "week",
+                "lines": [
+                    {
+                        "key": "2027-W02", "label": "2027-W02 (11.01–17.01)", "start": "2027-01-11", "end": "2027-01-17", "active_days": 2, "partial": True,
+                        "usd": 9.0, "usd_day": 4.5, "request": 3, "tok": {"in": 11, "out": 0, "cr": 0, "cw5": 0, "cw1h": 0}, "hit": 0.0, "session_count": 1,
+                        "agent_runs": 1, "advisor": {"usd": 3.0, "n": 1}, "main": {"usd": 5.0, "n": 2}, "sub": {"usd": 4.0, "n": 1},
+                        "model": {
+                            "claude-a-1": {"usd": 6.0, "n": 2, "in": 6, "out": 0, "cr": 0, "cw5": 0, "cw1h": 0, "hit": 0.0},
+                            "claude-a-2": {"usd": 3.0, "n": 0, "in": 3, "out": 0, "cr": 0, "cw5": 0, "cw1h": 0, "hit": 0.0},
+                            "other": {"usd": 0.0, "n": 1, "in": 5, "out": 0, "cr": 0, "cw5": 0, "cw1h": 0, "hit": 0.0},
+                        },
+                        "project": {"p": {"usd": 9.0, "n": 3}}, "top_sessions": [{"id": "s1", "date": "2027-01-15", "usd": 9.0}], "unpriced_token": 5,
+                        "type": {"main": {"usd": 5.0, "n": 2}, "unknown": {"usd": 4.0, "n": 1, "runs": 1}},
+                    },
+                ],
+                "summary": {
+                    "period_count": 1, "full_period_count": 0, "no_full_period": True, "total_usd": 9.0, "active_days": 2, "avg_active_day_usd": 4.5,
+                    "avg_period_usd": 9.0, "avg_period_note": "no full period, partial periods included", "busiest": {"label": "2027-W02 (11.01–17.01)", "usd": 9.0},
+                    "cheapest": {"label": "2027-W02 (11.01–17.01)", "usd": 9.0}, "cheapest_note": "no full period, partial periods included", "pool_count": 1,
+                },
+            },
+        },
+        "window": {
+            "label": "7d", "days": 7, "usd": 9.0, "main": {"usd": 5.0}, "sub": {"usd": 4.0}, "advisor": {"usd": 3.0, "n": 0},
+            "model": {"claude-a-1": {"usd": 6.0}, "claude-a-2": {"usd": 3.0}}, "hour_count": 3, "completed_usd": 0.0,
+        },
+    }
+
+    def setUp(self):
+        self.root = tempfile.mkdtemp(prefix="core-cost-core-")
+        self.addCleanup(shutil.rmtree, self.root, True)
+        now = self.NOW
+
+        class Fixed(datetime.datetime):
+            @classmethod
+            def now(cls, tz=None):
+                return cls.fromtimestamp(now, tz)
+        price = os.path.join(self.root, "price.json")
+        with open(price, "w", encoding="utf-8") as f:
+            json.dump({"models": {"claude-a": {"in": 1e6, "out": 0, "read": 0}}}, f)
+        out = os.path.join(self.root, "cost")
+        for p in [mock.patch.object(CP, "PROJ", os.path.join(self.root, "projects")), mock.patch.object(CP, "PRICE_PACKAGE", price), mock.patch.object(CP, "PRICE_LOCAL", price + "x"),
+                  mock.patch("time.time", return_value=now), mock.patch("datetime.datetime", Fixed), mock.patch.dict(os.environ)] + [
+                      mock.patch.object(CC, n, os.path.join(out, f)) for n, f in (("DAILY", "daily"), ("HOURLY", "hourly"), ("CACHE", "cache"), ("STATUS", "status"))]:
+            p.start()
+            self.addCleanup(p.stop)
+        os.environ.pop("COST_PRICES", None)
+
+    def transcript(self, name, *responses):
+        path = os.path.join(self.root, "projects", *name.split("/"))
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as f:
+            for key, at, model, usd, *advisor in responses:
+                usage = {"input_tokens": usd, "iterations": [{"type": "advisor_message", "model": m, "input_tokens": n} for m, n in advisor]}
+                f.write(json.dumps({"type": "assistant", "timestamp": at, "effort": "high", "message": {"id": key, "model": model, "usage": usage}}) + "\n")
+
+    def written(self, *names):
+        got = {}
+        for name in names:
+            with open(os.path.join(self.root, "cost", name), encoding="utf-8") as f:
+                got[name] = [json.loads(x) for x in f]
+        return got
+
+    def test_the_files_and_the_views(self):
+        self.transcript("p/s1.jsonl", ("k1", "2027-01-15T07:00:00Z", "claude-a-1", 2, ("claude-a-2", 3)), ("k2", "2027-01-13T07:00:00Z", "other", 5))
+        self.transcript("p/s1/subagents/agent-1.jsonl", ("k3", "2027-01-15T06:00:00Z", "claude-a-1", 4))
+        with mock.patch("builtins.print"):
+            self.assertEqual((CC.save(), CC.save()), (0, 0))
+        self.assertEqual(sorted(os.listdir(os.path.join(self.root, "cost"))), ["cache", "daily", "daily.backup", "hourly", "status"])
+        got = self.written("cache", "daily", "hourly", "status")
+        for F in got["cache"][0]["files"].values():
+            self.assertEqual(len(F.pop("signature")), 2)
+        got["cache"][0]["files"] = {k.replace(os.sep, "/"): v for k, v in got["cache"][0]["files"].items()}
+        V = CC.every_data(CC.daily_read(), CC.today_str())
+        got["views"] = {k: V[k] for k in V if k not in ("month", "year")}
+        got["window"] = CC.compute_window(CC.daily_read(), CC.read_hourly())[1]
+        self.maxDiff = None
+        for part, want in self.RESULT.items():
+            with self.subTest(part=part):
+                self.assertEqual(json.dumps(got[part]), json.dumps(want))      # the order of the fields too
+
+    def test_the_words_of_the_views(self):
+        days = {"2027-01-%02d" % d: {"usd": 1.0, "n": 1} for d in range(4, 16)}
+        V = CC.every_data(days, "2027-01-15")
+        self.assertEqual([line["label"][-3:] for line in V["day"]["lines"][:7]], ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"])
+        self.assertEqual([V[p]["summary"]["avg_period_note"] for p in ("day", "week", "month", "year")],
+                         ["today excluded", "full periods only", "no full period, partial periods included", "no full period, partial periods included"])
+        self.assertEqual(CC.every_data({"2027-01-15": {"usd": 1.0}}, "2027-01-15")["day"]["summary"]["avg_period_note"], "today only")
+
+    def test_a_cache_on_disk_is_not_read_again(self):
+        self.transcript("p/s1.jsonl", ("k1", "2027-01-15T07:00:00Z", "claude-a-1", 2))
+        CC.scan()
+        self.assertEqual(CC.scan.processed, 1)
+        cache = self.written("cache")["cache"][0]
+        self.assertRegex(cache["key"], r"^6\|[0-9a-f]{32}\|ao2$")
+        CC.scan()
+        self.assertEqual(CC.scan.processed, 0)
+
+    def test_an_old_row_is_replaced_and_hours_are_kept_45_days(self):
+        self.assertEqual(CC.merge({"a": {"v": 1, "usd": 9}, "b": {"v": 2, "usd": 9}}, {"a": {"usd": 1}, "b": {"usd": 1}}, "c")[0], {"a": {"usd": 1}, "b": {"v": 2, "usd": 9}})
+        self.assertEqual(sorted(CC.merge_hourly({h: {"usd": 1} for h in (9_999 - 45 * 24, 10_000 - 45 * 24)}, {}, 10_000)), [10_000 - 45 * 24])
+        self.transcript("p/s1.jsonl")
+        self.assertEqual(CC.missing_days({"a": {"session": {"s1": 1}}, "b": {"session": {"s2": 1}}}), {"b"})
+
+    def test_the_warnings(self):
+        seen = []
+        with mock.patch.object(CC.cost_scan, "warn", lambda text, logger: seen.append((text, logger))):
+            CC._warning("x")
+            os.makedirs(CC.CACHE)
+            self.transcript("p/s1.jsonl", ("k1", "2027-01-15T07:00:00Z", "claude-a-1", 2))
+            CC.scan()
+        self.assertEqual((seen[0], seen[1][0][:28], len(seen)), (("x", "cost"), "could not write the cache: [", 2))
 
 
 if __name__ == "__main__":
