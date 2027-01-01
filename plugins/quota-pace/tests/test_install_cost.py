@@ -273,7 +273,7 @@ class Installer(unittest.TestCase):
 
     # ---- --direct: run from the clone (no copies), state file for rules_watch.py, --probe, --remove
     COPIES = ("statusline.ps1", "statusline.sh", "bin/statusline-local.ps1", "bin/pace-hook.py", "bin/pace_forecast.py", "bin/line_wrap.py",
-              "bin/kit_core/__init__.py", "bin/kit_core/line_wrap.py", "bin/kit_core/pace_math.py", "bin/kit_core/fx.py", "bin/kit_core/usage_price.py",
+              "bin/kit_core/__init__.py", "bin/kit_core/line_wrap.py", "bin/kit_core/pace_math.py", "bin/kit_core/pace_inputs.py", "bin/kit_core/fx.py", "bin/kit_core/usage_price.py",
               "bin/kit_core/transcripts.py",
               "bin/subagent-statusline.py", "bin/cost.py", "bin/cost_core.py", "bin/cost-prices.json", "bin/cost-panel.html")
 

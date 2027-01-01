@@ -152,6 +152,56 @@ class ForecastValues(unittest.TestCase):
             self.assertTrue(PF.run_selftest(), out.call_args_list)
 
 
+class InputValues(unittest.TestCase):
+    """The paths, variables and defaults of the plugin reach kit_core/pace_inputs.py."""
+
+    def setUp(self):
+        self.base = tempfile.mkdtemp(prefix="core-inputs-")
+        self.addCleanup(shutil.rmtree, self.base, True)
+        keep = {k: v for k, v in os.environ.items() if k not in ("PACE_TARGET_HOURS", "PACE_TARGET_PERCENT")}
+        p = mock.patch.dict(os.environ, keep, clear=True)
+        p.start()
+        self.addCleanup(p.stop)
+
+    def write(self, name, text):
+        path = os.path.join(self.base, name)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(text)
+        return path
+
+    def test_the_defaults_and_limits_of_the_targets(self):
+        self.assertEqual([PF.target_hours_setting(p) for p in ({}, {"target_hours": 80}, {"target_hours": 200, "max_target_hours": 500})], [5.0, 72.0, 96.0])
+        self.assertEqual([PF.target_percent_setting(p) for p in ({}, {"target_percent": 1}, {"target_percent": 200})],
+                         [(100.0, False), (50.0, True), (100.0, True)])
+
+    def test_the_variables_come_before_the_plan(self):
+        os.environ.update({"PACE_TARGET_HOURS": "3", "PACE_TARGET_PERCENT": "80"})
+        self.assertEqual((PF.target_hours_setting({"target_hours": 4}), PF.target_percent_setting({"target_percent": 90})), (3.0, (80.0, True)))
+
+    def test_the_files_of_the_claude_folder(self):
+        now = 1_800_000_000
+        self.write("pace-history.csv", "ts,week_used,five_hour_used,week_resets_at,five_hour_resets_at,host\n%d,10,,%d,,h\n" % (now - 9000, now + 86400))
+        self.write("pace-plan.json", '{"target_hours": 2}')
+        self.write("pace.json", '{"week_used": 12, "week_resets_at": %d}' % (now + 86400))
+        self.write("pace-activity-peer.json", '{"bins": [%d], "weeks": {"%d": 70}}' % (now // 600, now - 6 * 86400))
+        log = self.write("projects/p/s.jsonl", '{"type": "assistant", "timestamp": "2027-01-15T07:00:00Z", "message": {"usage": {}}}\n')
+        d = PF.compute_forecast(self.base, now=now)
+        self.assertEqual((d["week_used"], d["target_hours"], d["data"]["history_rows"], d["data"]["peer_only_bins"], d["data"]["last_week_used"]), (12.0, 2.0, 1, 1, 70.0))
+        with open(os.path.join(self.base, "pace-activity.json"), encoding="utf-8") as f:
+            index = json.load(f)
+        self.assertEqual((list(index["files"]), index["bins"]), ([log], [1_799_996_400 // 600]))
+        self.assertEqual(PF.lock_path(self.base), os.path.join(self.base, "pace-forecast.lock"))
+
+    def test_the_lock_is_gone_after_a_failed_run_too(self):
+        home = os.path.join(self.base, ".claude")
+        os.makedirs(home)
+        with mock.patch.dict(os.environ, {"HOME": self.base, "USERPROFILE": self.base}), mock.patch.object(PF, "compute_forecast", side_effect=ValueError):
+            with self.assertRaises(SystemExit):
+                PF.main([])
+        self.assertEqual(os.listdir(home), ["pace-forecast.log"])
+
+
 class RateValues(unittest.TestCase):
     """The cache path, its field names and the user agent of the plugin reach kit_core/fx.py."""
     XML = '<Tarih_Date Tarih="02.01.2027"><Currency CurrencyCode="USD"><ForexSelling>%s</ForexSelling></Currency></Tarih_Date>'

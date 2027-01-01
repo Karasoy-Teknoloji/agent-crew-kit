@@ -86,6 +86,14 @@
    ],
    "needs": []
   },
+  "pace_inputs": {
+   "version": "1.0.0",
+   "files": [
+    "pace_inputs.py",
+    "tests/test_core_pace_inputs.py"
+   ],
+   "needs": []
+  },
   "quota_lines": {
    "version": "1.0.0",
    "files": [

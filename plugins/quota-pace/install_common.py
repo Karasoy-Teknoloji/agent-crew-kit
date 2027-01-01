@@ -39,6 +39,7 @@ EVENTS = ("SessionStart", "UserPromptSubmit")
 FILES = [
     ("../../tools/kit_core/__init__.py", "bin/kit_core/__init__.py", "both"),
     ("../../tools/kit_core/pace_math.py", "bin/kit_core/pace_math.py", "both"),     # the arithmetic of bin/pace_forecast.py
+    ("../../tools/kit_core/pace_inputs.py", "bin/kit_core/pace_inputs.py", "both"),     # its input files: history, activity index, plan, lock
     ("bin/pace_forecast.py", "bin/pace_forecast.py", "both"),
     ("bin/pace-hook.py", "bin/pace-hook.py", "both"),
     ("statusline.ps1", "statusline.ps1", "win"),

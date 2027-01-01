@@ -20,7 +20,7 @@ The first version forecast the weekly quota at the **moment of the reset**. This
 
 ## Files
 
-- `bin/pace_forecast.py`: the forecast (Python stdlib only). The arithmetic is in the shared module `tools/kit_core/pace_math.py`; this file reads and writes the files and holds the settings, defaults and mode names. `--selftest` runs 16 checks (a-l the old behaviour with N=0, m and n new, o: 5h not reported, p: target percent and 60 hours). Tests: `tests/test_pace_target_percent.py`.
+- `bin/pace_forecast.py`: the forecast (Python stdlib only). The arithmetic is in the shared module `tools/kit_core/pace_math.py`, reading and writing the input files in `tools/kit_core/pace_inputs.py`; this file holds the paths, settings, defaults and mode names. `--selftest` runs 16 checks (a-l the old behaviour with N=0, m and n new, o: 5h not reported, p: target percent and 60 hours). Tests: `tests/test_pace_target_percent.py`.
 - `bin/pace-hook.py`: the `[Quota pace: MODE]` line in the session.
 - `bin/line_wrap.py` (Linux/macOS): wraps the line of `statusline.sh` at the terminal width. The rule is in the shared module `tools/kit_core/line_wrap.py`; this file holds the names of the two environment variables.
 - **Shared modules:** the scripts take the code they share with other tools from `tools/kit_core/` of the clone; a copy install has those files in `~/.claude/bin/kit_core/`.
