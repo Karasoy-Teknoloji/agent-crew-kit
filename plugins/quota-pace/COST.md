@@ -106,7 +106,7 @@ The model price table lives in **one file**, `bin/cost-prices.json`, with its so
 | `bin/cost_parse.py` | transcript parser (one response = one count) and price lookup (stdlib only) |
 | `bin/cost_incremental.py` | incremental cost of one transcript (agent rows) |
 | `bin/cost_ratio.py` | quota calibration (real $), plan price |
-| `bin/cost_fx.py` | TCMB lira rate fetch (background only) |
+| `bin/cost_fx.py` | TCMB lira rate fetch (background only): the cache path and its field names; the rules are in `tools/kit_core/fx.py` (in a copy install `bin/kit_core/`) |
 | `bin/cost_share.py` | opt-in daily row + regenerated ranking and plan comparison, committed to claude-shared (git; name and numbers only) |
 | `bin/cost-prices.json` | the price table (single source) |
 | `bin/cost-panel.html` | dashboard template (data embedded by `--panel`) |

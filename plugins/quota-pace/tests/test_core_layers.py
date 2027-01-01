@@ -15,6 +15,7 @@ from unittest import mock
 
 PLUG = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 sys.path[:0] = [PLUG, os.path.join(PLUG, "bin")]
+import cost_fx as FX  # noqa: E402
 import install_common  # noqa: E402
 import pace_forecast as PF  # noqa: E402
 
@@ -132,6 +133,40 @@ class ForecastValues(unittest.TestCase):
         keep = {k: v for k, v in os.environ.items() if k not in ("PACE_TARGET_HOURS", "PACE_TARGET_PERCENT")}
         with mock.patch.dict(os.environ, keep, clear=True), mock.patch("builtins.print") as out:
             self.assertTrue(PF.run_selftest(), out.call_args_list)
+
+
+class RateValues(unittest.TestCase):
+    """The cache path, its field names and the user agent of the plugin reach kit_core/fx.py."""
+    XML = '<Tarih_Date Tarih="02.01.2027"><Currency CurrencyCode="USD"><ForexSelling>%s</ForexSelling></Currency></Tarih_Date>'
+
+    def setUp(self):
+        root = tempfile.mkdtemp(prefix="core-fx-")
+        self.addCleanup(shutil.rmtree, root, True)
+        self.file = os.path.join(root, "cost", "fx.json")
+        p = mock.patch.object(FX, "FILE", self.file)
+        p.start()
+        self.addCleanup(p.stop)
+
+    def test_the_cache_file_keeps_its_fields(self):
+        FX.refresh(now=1_800_000_000, fetch=lambda: self.XML % "43.5")
+        with open(self.file, encoding="utf-8") as f:
+            self.assertEqual(f.read(), '{"tried":1800000000,"rate":43.5,"date":"2027-01-02","t":1800000000}')
+        for age, fetched in (({"rate": 40.0, "t": 1_800_000_000, "tried": 0}, False), ({"rate": 40.0, "t": 0, "tried": 1_800_000_000}, False),
+                             ({"rate": 40.0, "t": 0, "tried": 0}, True)):
+            with self.subTest(cache=age):
+                with open(self.file, "w", encoding="utf-8") as f:
+                    json.dump(age, f)
+                self.assertEqual(FX.refresh(now=1_800_000_060, fetch=lambda: self.XML % "44")["rate"], 44.0 if fetched else 40.0)
+
+    def test_the_default_download_names_this_tool(self):
+        with mock.patch("urllib.request.urlopen", side_effect=OSError) as get:
+            self.assertNotIn("rate", FX.refresh(now=1_800_000_000))
+        self.assertEqual(get.call_args.args[0].get_header("User-agent"), "cost/1")
+
+    def test_the_path(self):
+        code = "import sys; sys.path.insert(0, %r); import cost_fx; print(cost_fx.FILE)" % os.path.join(PLUG, "bin")
+        r = subprocess.run([sys.executable, "-I", "-c", code], capture_output=True, text=True, env={**os.environ, "CLAUDE_CONFIG_DIR": "cfg"}, timeout=60)
+        self.assertEqual(r.stdout.strip(), os.path.join("cfg", "cost", "fx.json"), r.stderr)
 
 
 if __name__ == "__main__":

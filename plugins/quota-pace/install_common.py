@@ -63,6 +63,7 @@ COST_FILES = [
     ("../../tools/settings.py", "bin/settings.py", "both"),   # the one config-key reader of cost_share / cost_ratio / last_window
     ("bin/cost_incremental.py", "bin/cost_incremental.py", "both"),
     ("bin/cost_ratio.py", "bin/cost_ratio.py", "both"),
+    ("../../tools/kit_core/fx.py", "bin/kit_core/fx.py", "both"),     # the rules of bin/cost_fx.py
     ("bin/cost_fx.py", "bin/cost_fx.py", "both"),
     ("bin/cost-prices.json", "bin/cost-prices.json", "both"),
     ("bin/cost-panel.html", "bin/cost-panel.html", "both"),
