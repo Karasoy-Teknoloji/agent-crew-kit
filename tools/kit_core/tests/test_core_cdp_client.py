@@ -33,7 +33,7 @@ class Service(unittest.TestCase):
 
     def write(self, text):
         with open(self.path, "w", encoding="utf-8") as f:
-            f.write(text if isinstance(text, str) else json.dumps(text))
+            f.write(text if isinstance(text, str) else json.dumps(text, ensure_ascii=False))   # the letters themselves, as another writer may leave them
 
     def test_a_service_that_answers_is_asked_once_and_not_started(self):
         self.write({"port": "4711", "token": "\u015f"})
