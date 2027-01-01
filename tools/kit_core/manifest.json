@@ -85,6 +85,40 @@
     "tests/test_core_pace_math.py"
    ],
    "needs": []
+  },
+  "quota_lines": {
+   "version": "1.0.0",
+   "files": [
+    "quota_lines.py",
+    "tests/test_core_quota_lines.py"
+   ],
+   "needs": []
+  },
+  "fx": {
+   "version": "1.0.0",
+   "files": [
+    "fx.py",
+    "tests/test_core_fx.py"
+   ],
+   "needs": []
+  },
+  "usage_price": {
+   "version": "1.0.1",
+   "files": [
+    "usage_price.py",
+    "tests/test_core_usage_price.py"
+   ],
+   "needs": []
+  },
+  "transcripts": {
+   "version": "1.0.0",
+   "files": [
+    "transcripts.py",
+    "tests/test_core_transcripts.py"
+   ],
+   "needs": [
+    "usage_price"
+   ]
   }
  }
 }
