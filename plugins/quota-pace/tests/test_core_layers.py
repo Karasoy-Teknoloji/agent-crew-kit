@@ -464,8 +464,10 @@ class CoreValues(unittest.TestCase):
         with open(price, "w", encoding="utf-8") as f:
             json.dump({"models": {"claude-a": {"in": 1e6, "out": 0, "read": 0}}}, f)
         out = os.path.join(self.root, "cost")
+        zone = datetime.timezone(datetime.timedelta(hours=3))   # the texts below are in this zone; another test file of the same process may have set $COST_TZ before the import
         for p in [mock.patch.object(CP, "PROJ", os.path.join(self.root, "projects")), mock.patch.object(CP, "PRICE_PACKAGE", price), mock.patch.object(CP, "PRICE_LOCAL", price + "x"),
-                  mock.patch("time.time", return_value=now), mock.patch("datetime.datetime", Fixed), mock.patch.dict(os.environ)] + [
+                  mock.patch("time.time", return_value=now), mock.patch("datetime.datetime", Fixed), mock.patch.dict(os.environ),
+                  mock.patch.object(CC, "TZ", zone), mock.patch.object(CC, "TZ_NAME", "Europe/Istanbul"), mock.patch.object(CC, "local_day", CC.cost_scan.day_of(zone))] + [
                       mock.patch.object(CC, n, os.path.join(out, f)) for n, f in (("DAILY", "daily"), ("HOURLY", "hourly"), ("CACHE", "cache"), ("STATUS", "status"))]:
             p.start()
             self.addCleanup(p.stop)
@@ -503,6 +505,12 @@ class CoreValues(unittest.TestCase):
         for part, want in self.RESULT.items():
             with self.subTest(part=part):
                 self.assertEqual(json.dumps(got[part]), json.dumps(want))      # the order of the fields too
+
+    def test_the_default_time_zone(self):
+        code = "import sys; sys.path.insert(0, %r); import cost_core as c; print(c.TZ_NAME)" % os.path.join(PLUG, "bin")
+        env = {k: v for k, v in os.environ.items() if k != "COST_TZ"}
+        r = subprocess.run([sys.executable, "-I", "-c", code], capture_output=True, text=True, env=env, timeout=60)
+        self.assertEqual(r.stdout.strip(), "Europe/Istanbul", r.stderr)
 
     def test_the_words_of_the_views(self):
         days = {"2027-01-%02d" % d: {"usd": 1.0, "n": 1} for d in range(4, 16)}
