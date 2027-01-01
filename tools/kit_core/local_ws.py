@@ -73,20 +73,22 @@ class Client:
 
     def __init__(self, port, path, headers, timeout):
         self.s = socket.create_connection(("127.0.0.1", port), timeout=timeout)
-        extra = "".join(f"{k}: {v}\r\n" for k, v in headers.items())
-        self.s.sendall((f"GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nUpgrade: websocket\r\n"
-                        f"Connection: Upgrade\r\nSec-WebSocket-Key: {base64.b64encode(os.urandom(16)).decode()}\r\n"
-                        f"Sec-WebSocket-Version: 13\r\n{extra}\r\n").encode())
-        reply = b""
-        while b"\r\n\r\n" not in reply:
-            p = self.s.recv(4096)
-            if not p:
-                break
-            reply += p
-        if b" 101 " not in reply.split(b"\r\n", 1)[0]:
-            self.s.close()
-            raise self.refused()
-        self.buffer = reply.split(b"\r\n\r\n", 1)[1]
+        with contextlib.ExitStack() as unfinished:   # refused, broken off or timed out: nobody else holds the socket, so it is closed
+            unfinished.callback(self.s.close)
+            extra = "".join(f"{k}: {v}\r\n" for k, v in headers.items())
+            self.s.sendall((f"GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nUpgrade: websocket\r\n"
+                            f"Connection: Upgrade\r\nSec-WebSocket-Key: {base64.b64encode(os.urandom(16)).decode()}\r\n"
+                            f"Sec-WebSocket-Version: 13\r\n{extra}\r\n").encode())
+            reply = b""
+            while b"\r\n\r\n" not in reply:
+                p = self.s.recv(4096)
+                if not p:
+                    break
+                reply += p
+            head, end, self.buffer = reply.partition(b"\r\n\r\n")
+            if not end or b" 101 " not in head.split(b"\r\n", 1)[0]:
+                raise self.refused()
+            unfinished.pop_all()
 
     def refused(self):
         return ConnectionRefusedError("the server did not accept the WebSocket")
@@ -127,6 +129,5 @@ class Client:
                     return chunk.decode()
 
     def close(self):
-        with contextlib.suppress(OSError):
+        with contextlib.closing(self.s), contextlib.suppress(OSError):
             self.s.sendall(frame(b"", CLOSE, masked=True))
-            self.s.close()

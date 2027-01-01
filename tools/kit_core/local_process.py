@@ -337,41 +337,42 @@ def claude_pid(of=None, chain="", wrapper=None, windows=WINDOWS, processes=None,
     return None if of else os.getppid()
 
 
+def _socket_inode(near, far):
+    """The inode of the socket at 127.0.0.1:`near` that is connected to 127.0.0.1:`far`; "0" when there is none or it is being closed."""
+    wanted = [f"0100007F:{near:04X}", f"0100007F:{far:04X}"]
+    with open("/proc/net/tcp", encoding="ascii") as f:
+        return next((s[9] for s in map(str.split, f.readlines()[1:]) if s[1:3] == wanted), "0")
+
+
+def _socket_owner(inode):
+    """pid of the process of this user that holds the socket with this inode, or 0."""
+    target, uid = f"socket:[{inode}]", os.getuid()
+    for p in filter(str.isdigit, os.listdir("/proc")):
+        try:
+            if os.stat(f"/proc/{p}").st_uid != uid:
+                continue
+            fds = os.listdir(f"/proc/{p}/fd")
+        except OSError:  # process gone or not ours
+            continue
+        for fd in fds:
+            try:
+                if os.readlink(f"/proc/{p}/fd/{fd}") == target:
+                    return int(p)
+            except OSError:  # this fd closed since listdir (busy process): skip it, keep scanning the rest
+                continue
+    return 0
+
+
 def peer_pid(w, windows=WINDOWS, process_sid=None):
-    """pid of the local TCP client behind the asyncio writer `w` (/proc/net/tcp + /proc/<pid>/fd, or win_peer_pid). 0 when not found or not a
-    process of this user."""
+    """pid of the local TCP client behind the asyncio writer `w` (/proc/net/tcp + /proc/<pid>/fd, or win_peer_pid). 0 when not found, not a
+    process of this user, or when the two ends are not both 127.0.0.1."""
     try:
-        peer = w.get_extra_info("peername")[1]
-        local = w.get_extra_info("sockname")[1]
+        (peer_host, peer), (local_host, local) = w.get_extra_info("peername"), w.get_extra_info("sockname")
+        if (peer_host, local_host) != ("127.0.0.1", "127.0.0.1"):
+            return 0
         if windows:
             return win_peer_pid(peer, local, process_sid)
-        wanted_local, wanted_remote = f"0100007F:{peer:04X}", f"0100007F:{local:04X}"
-        inode = None
-        with open("/proc/net/tcp", encoding="ascii") as f:
-            for line in f.readlines()[1:]:
-                s = line.split()
-                if s[1] == wanted_local and s[2] == wanted_remote:
-                    inode = s[9]
-                    break
-        if not inode or inode == "0":
-            return 0
-        target = f"socket:[{inode}]"
-        uid = os.getuid()
-        for p in os.listdir("/proc"):
-            if not p.isdigit():
-                continue
-            try:
-                if os.stat(f"/proc/{p}").st_uid != uid:
-                    continue
-                fds = os.listdir(f"/proc/{p}/fd")
-            except OSError:  # process gone or not ours
-                continue
-            for fd in fds:
-                try:
-                    if os.readlink(f"/proc/{p}/fd/{fd}") == target:
-                        return int(p)
-                except OSError:  # this fd closed since listdir (busy process): skip it, keep scanning the rest
-                    continue
+        inode = _socket_inode(peer, local)
+        return _socket_owner(inode) if inode != "0" else 0
     except (OSError, TypeError, IndexError, ValueError):
-        pass
-    return 0
+        return 0

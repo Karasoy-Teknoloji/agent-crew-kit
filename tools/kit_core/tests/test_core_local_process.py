@@ -213,6 +213,9 @@ class Proc(unittest.TestCase):
         self.assertEqual(self.peer(), 61)
         for name in (None, (), ("127.0.0.1", "x")):
             self.assertEqual(self.peer(Writer(name, ("127.0.0.1", 0xABCD))), 0, name)
+        for hosts in (("127.0.0.2", "127.0.0.1"), ("127.0.0.1", "127.0.0.2"), ("::1", "::1"), ("", "")):
+            self.assertEqual(self.peer(Writer((hosts[0], 0x1234), (hosts[1], 0xABCD))), 0, hosts)
+        self.assertEqual(self.peer(Writer(("127.0.0.1", 0x1234, 0, 0), ("127.0.0.1", 0xABCD))), 0)
         self.uids["61"] = 1001
         self.assertEqual(self.peer(), 0, "a process of another user")
         self.uids["61"] = None
@@ -577,7 +580,8 @@ class Given(unittest.TestCase):
             return lambda *a: (asked.append(a), answer)[1]
         self.assertEqual(lp.pid_start(5, windows=True, began=note("9")), "9")
         with mock.patch.object(lp, "win_peer_pid", note(4)), mock.patch.object(lp, "win_only_me", note(None)):
-            self.assertEqual(lp.peer_pid(Writer(("h", 1), ("h", 2)), windows=True, process_sid=ME), 4)
+            self.assertEqual(lp.peer_pid(Writer(("127.0.0.1", 1), ("127.0.0.1", 2)), windows=True, process_sid=ME), 4)
+            self.assertEqual(lp.peer_pid(Writer(("127.0.0.2", 1), ("127.0.0.1", 2)), windows=True, process_sid=ME), 0)
             lp.only_me("p", True, windows=True)
         self.assertEqual(asked, [(5,), (1, 2, ME), ("p", True)])
 
