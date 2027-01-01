@@ -58,6 +58,9 @@ FILES = [
 COST_FILES = [
     ("../../tools/kit_core/usage_price.py", "bin/kit_core/usage_price.py", "both"),     # the prices and the cost formula of bin/cost_parse.py
     ("../../tools/kit_core/transcripts.py", "bin/kit_core/transcripts.py", "both"),     # its transcript reader (imports usage_price.py)
+    ("../../tools/kit_core/cost_scan.py", "bin/kit_core/cost_scan.py", "both"),     # bin/cost_core.py: the sums per transcript and their cache
+    ("../../tools/kit_core/cost_records.py", "bin/kit_core/cost_records.py", "both"),     # its daily and hourly records (imports cost_scan.py)
+    ("../../tools/kit_core/cost_views.py", "bin/kit_core/cost_views.py", "both"),     # its views and windows
     ("bin/cost.py", "bin/cost.py", "both"),
     ("bin/cost_core.py", "bin/cost_core.py", "both"),
     ("bin/cost_parse.py", "bin/cost_parse.py", "both"),

@@ -137,6 +137,35 @@
    "needs": [
     "usage_price"
    ]
+  },
+  "cost_scan": {
+   "version": "1.0.0",
+   "files": [
+    "cost_scan.py",
+    "tests/test_core_cost_scan.py"
+   ],
+   "needs": [
+    "usage_price",
+    "transcripts"
+   ]
+  },
+  "cost_records": {
+   "version": "1.0.0",
+   "files": [
+    "cost_records.py",
+    "tests/test_core_cost_records.py"
+   ],
+   "needs": [
+    "cost_scan"
+   ]
+  },
+  "cost_views": {
+   "version": "1.0.0",
+   "files": [
+    "cost_views.py",
+    "tests/test_core_cost_views.py"
+   ],
+   "needs": []
   }
  }
 }
