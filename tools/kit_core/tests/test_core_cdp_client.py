@@ -219,9 +219,11 @@ class Page(unittest.TestCase):
 
     def test_a_failure_while_giving_back_does_not_hide_the_first_one(self):
         self.browser.contexts = []
-        for k in ({"give_back": mock.Mock(side_effect=KeyError("back"))}, {}):
+        kept = []
+        for k in ({"give_back": mock.Mock(side_effect=KeyError("back")), "kept": kept.append}, {"kept": kept.append}, {}):
             with self.assertRaisesRegex(RuntimeError, "no default context"), cdp.page(self.playwright, self.address, 7, "T1", **k):
                 self.fail("no page")
+        self.assertEqual(kept, ["T1"], "only the tab that could not be given back")
         with self.assertRaisesRegex(RuntimeError, "no default context"), self.page():
             self.fail("no page")
         self.assertNotIn("back", " ".join(self.log), "no target: nothing to give back")

@@ -248,7 +248,7 @@
    "needs": []
   },
   "cdp_client": {
-   "version": "1.0.1",
+   "version": "1.0.2",
    "files": [
     "cdp_client.py",
     "tests/test_core_cdp_client.py"

@@ -74,7 +74,8 @@ def page(playwright, address, timeout, target=None, give_back=lambda target: Non
     target: the id of the tab opened for this job. The connection must show that tab alone; the page is yielded once it has loaded, and its
     close() gives the tab back. Without a target the page is a new one.
     give_back(target): the tab never became a page here, because something before that failed.
-    kept(target): the page could not be closed, or the connection was gone by then, so the other side may still hold the tab for this job."""
+    kept(target): the page could not be closed, the connection was gone by then, or give_back failed: the other side may still hold the tab for
+    this job."""
     try:
         url, headers = address()
         with playwright() as pw:
@@ -100,5 +101,7 @@ def page(playwright, address, timeout, target=None, give_back=lambda target: Non
                     kept(held)
     finally:
         if target:
-            with contextlib.suppress(Exception):
+            try:
                 give_back(target)
+            except Exception:   # the first error is the one to raise
+                kept(target)
