@@ -43,7 +43,7 @@ It is written only when no real `python3` is on PATH (the Store stub and our own
 | `shellcheck` | recommended | sh script reviews, `actionlint` calls it for `run:` steps | `koalaman.shellcheck` | `shellcheck` |
 | `actionlint` | recommended | agent need: `.github/workflows/*.yml` reviews | `rhysd.actionlint` | `actionlint` (Debian 13 / Ubuntu 24.10 or newer; otherwise the release binary of github.com/rhysd/actionlint) |
 | `openssl` | optional | agent need: certificate and key checks | built in with Git for Windows (`usr/bin`); `ShiningLight.OpenSSL.Light` | `openssl` |
-| `dig` / `nslookup` | optional | `rules/WORKING-RULES.md:70`, `agents/operations-sm.md:14` (live DNS evidence for usage claims) | `nslookup` is built in; `dig`: `ISC.Bind` (manual) | `dnsutils` |
+| `dig` / `nslookup` | optional | `rules/WORKING-RULES.md` (Operations), `agents/operations-sm.md:14` (live DNS evidence for usage claims) | `nslookup` is built in; `dig`: `ISC.Bind` (manual) | `dnsutils` |
 | `rsync` | optional | agent need: file sync with Linux hosts | no package; use `scp` / `robocopy` | `rsync` |
 | `docker` | optional | agent need: lab services and containers | `Docker.DockerDesktop` (manual) | `docker.io` (manual) |
 | `govc` | optional | agent need: vSphere / vCenter lab VM work | no package: release of github.com/vmware/govmomi on PATH | same |

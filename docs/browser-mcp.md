@@ -3,7 +3,7 @@
 Status: a reference setup (user scope, pinned versions). Optional, like everything in this repo.
 
 ## Purpose and the rule
-Use a browser to verify a UI, read a page, or debug a local app that is already running. The team rule (`rules/WORKING-RULES.md:40`) stays: operations go through the API first (for example the license API, PAT in Vault); the browser is only for verifying UI, preferably with Playwright.
+Use a browser to verify a UI, read a page, or debug a local app that is already running. The team rule (`rules/WORKING-RULES.md`, Operations) stays: operations go through the API first (for example the license API, PAT in Vault); the browser is only for verifying UI, preferably with Playwright.
 
 ## The three tools
 | Tool | Use it for | Connection model |
