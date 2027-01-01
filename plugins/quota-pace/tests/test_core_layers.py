@@ -169,7 +169,7 @@ class RateValues(unittest.TestCase):
 
 
 class CostValues(unittest.TestCase):
-    """The paths, key names and texts of the plugin reach kit_core/usage_price.py, and its effort field stays out."""
+    """The paths, key names and texts of the plugin reach kit_core/usage_price.py and transcripts.py, and their effort field stays out."""
     FIELDS = ["ts", "model", "k", "in", "out", "cr", "_cc", "_w1", "_w5", "adv"]
 
     def setUp(self):
@@ -210,6 +210,22 @@ class CostValues(unittest.TestCase):
 
     def test_an_open_response_has_the_fields_of_the_state_files(self):
         self.assertEqual(list(CP.new_request(0.0, "m", "k")), self.FIELDS)
+
+    def test_the_transcripts_of_the_projects_folder(self):
+        agents = os.path.join(self.root, "projects", "p", "s", "subagents")
+        os.makedirs(agents)
+        row = {"type": "assistant", "effort": "high", "timestamp": "2027-01-02T00:00:00Z", "message": {"id": "a", "model": "m", "usage": {"input_tokens": 3}}}
+        main, agent = self.write(os.path.join(self.root, "projects", "p", "s.jsonl"), row), self.write(os.path.join(agents, "agent-1.jsonl"), row)
+        with mock.patch.object(CP, "PROJ", os.path.join(self.root, "projects")):
+            self.assertEqual(sorted(CP.list_files()), [("agent", agent, "p", "s"), ("main", main, "p", "s")])
+        reqs = CP.parse(main)["reqs"]
+        self.assertEqual([list(r) for r in reqs], [["ts", "model", "k", "in", "out", "cr", "adv", "cw5", "cw1h"]])
+        self.assertEqual(CP.parse(main, {reqs[0]["k"]})["reqs"], [])
+
+    def test_the_default_paths(self):
+        code = "import sys; sys.path.insert(0, %r); import cost_parse as c; print(c.PRICE_LOCAL, c.PROJ)" % os.path.join(PLUG, "bin")
+        r = subprocess.run([sys.executable, "-I", "-c", code], capture_output=True, text=True, env={**os.environ, "CLAUDE_CONFIG_DIR": "cfg"}, timeout=60)
+        self.assertEqual(r.stdout.split(), [os.path.join("cfg", "cost", "prices.json"), os.path.join("cfg", "projects")], r.stderr)
 
     def test_the_parser_version_is_that_of_the_caches_on_disk(self):
         self.assertEqual(CP.VERSION, 2)

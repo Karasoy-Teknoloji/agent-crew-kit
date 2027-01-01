@@ -103,7 +103,7 @@ The model price table lives in **one file**, `bin/cost-prices.json`, with its so
 |---|---|
 | `bin/cost.py` | entry point and the fast `--status` path |
 | `bin/cost_core.py` | scan, daily/hourly records, views, CLI, dashboard export |
-| `bin/cost_parse.py` | transcript parser (one response = one count) and price lookup (stdlib only): paths, key names and texts; the price table rules, the cost formula and what makes one response are in `tools/kit_core/usage_price.py` (in a copy install `bin/kit_core/`) |
+| `bin/cost_parse.py` | transcript parser (one response = one count) and price lookup (stdlib only): paths, key names and texts; the price table rules, the cost formula and what makes one response are in `tools/kit_core/usage_price.py`, the file list and the reader in `tools/kit_core/transcripts.py` (in a copy install `bin/kit_core/`) |
 | `bin/cost_incremental.py` | incremental cost of one transcript (agent rows) |
 | `bin/cost_ratio.py` | quota calibration (real $), plan price |
 | `bin/cost_fx.py` | TCMB lira rate fetch (background only): the cache path and its field names; the rules are in `tools/kit_core/fx.py` (in a copy install `bin/kit_core/`) |

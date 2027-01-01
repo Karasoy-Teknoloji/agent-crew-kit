@@ -2,8 +2,8 @@
 # -*- coding: utf-8 -*-
 """Transcript reader and price table for cost (stdlib only, no network, no prompt text is kept).
 
-The price table, the cost formula and what makes ONE response out of its lines are tools/kit_core/usage_price.py; here are the names, paths
-and texts of this plugin.
+The price table, the cost formula and what makes ONE response out of its lines are tools/kit_core/usage_price.py, the transcript files and
+their reader tools/kit_core/transcripts.py; here are the names, paths and texts of this plugin.
 
 Reads Claude Code session transcripts:
   <config dir>/projects/<project>/<session>.jsonl                          main conversation
@@ -18,13 +18,12 @@ counted ONCE across all files (cost_core.ownership picks the single file that ow
 Prices live in ONE data file, cost-prices.json, next to this file. A local file replaces single models
 (or the write multipliers) without touching the packaged copy: $COST_PRICES (a path) or <config dir>/cost/prices.json.
 """
-import json
 import os
 import sys
 
 BIN = os.path.dirname(os.path.realpath(__file__))
 sys.path[:0] = [BIN, os.path.join(BIN, "..", "..", "..", "tools")]   # a --copy install has kit_core next to this file, the clone in tools/
-from kit_core import usage_price  # noqa: E402
+from kit_core import transcripts, usage_price  # noqa: E402
 
 VERSION = 2  # parser version: part of the file-cache key, bump when a response is read or counted differently (here or in kit_core)
 CLAUDE = os.environ.get("CLAUDE_CONFIG_DIR") or os.path.join(os.path.expanduser("~"), ".claude")
@@ -36,6 +35,7 @@ PRICE_ENV = "COST_PRICES"
 PRICE_NAMES = {"models": "models", "write_multiplier": "writing_multiplier", "long_prompt_threshold": "long_prompt_threshold",
                "long_prompt_multiplier": "long_prompt_multiplier", "local_file": "local_file"}
 PRICE_TEXTS = ("Could not read the price table: %s (%s)", "Invalid local price file: %s (%s)")
+KINDS = ("main", "agent")     # kinds of a transcript, compared by cost_core
 EFFORT = "effort"   # a field of kit_core that this plugin does not use: it is dropped, so results and state files have the fields they always had
 
 
@@ -72,102 +72,20 @@ def new_request(ts, model, kh):
     return r
 
 
-# ------------------------------------------------------------------ transcript parsing
+# ------------------------------------------------------------------ transcripts
 def parse(path, excluding=None):
-    """Read one transcript line by line. One dict per API response (see request_key):
-    ts (first line of the response), model, in, out, cr (cache read), cw5 / cw1h (cache write 5m / 1h), adv (advisor calls),
-    k (hash of the key). Streaming repeats the same response as several lines with a growing usage: the FINAL usage counts,
-    taken as the per-field maximum over the lines (usage only grows within one response), never the sum.
-    excluding: set of key hashes owned by another file (see cost_core.ownership); those responses are skipped here.
-    Corrupt or partial lines are skipped. No prompt/answer text is read into the result. Returns {"reqs": [...], "t0": first / "t1": last timestamp of the file (epoch, or None)}."""
-    requests = {}
-    order = []
-    last = None
-    first = None
-    with open(path, encoding="utf-8", errors="replace") as f:
-        for line in f:
-            if len(line) < 3:
-                continue
-            try:
-                o = json.loads(line)
-            except ValueError:
-                continue
-            if not isinstance(o, dict):
-                continue
-            ts = o.get("timestamp")
-            e = None
-            if isinstance(ts, str):
-                try:
-                    e = usage_price.ts_epoch(ts)
-                except (ValueError, IndexError):
-                    e = None
-            if e is not None and (last is None or e > last):
-                last = e
-            if e is not None and (first is None or e < first):
-                first = e
-            if o.get("type") != "assistant" or o.get("isApiErrorMessage"):
-                continue
-            m = o.get("message")
-            if not isinstance(m, dict):
-                continue
-            model = m.get("model") or ""
-            if not isinstance(model, str) or not model or model.startswith("<"):
-                continue
-            u = m.get("usage")
-            if not isinstance(u, dict):
-                u = {}
-            mid = request_key(o, m)
-            if mid is None:
-                continue
-            kh = key_summary(mid)
-            if excluding and kh in excluding:
-                continue
-            r = requests.get(mid)
-            if r is None:
-                r = new_request(e if e is not None else (last or 0.0), model, kh)
-                requests[mid] = r
-                order.append(r)
-            merge_usage(r, u)
-    for r in order:
-        request_burn(r)
-    return {"reqs": order, "t0": first, "t1": last}
+    """Read one transcript: {"reqs": [one dict per API response], "t0": first / "t1": last timestamp of the file (epoch, or None)}. A response has
+    ts (its first line), model, in, out, cr (cache read), cw5 / cw1h (cache write 5m / 1h), adv (advisor calls), k (hash of the key).
+    excluding: set of key hashes owned by another file (see cost_core.ownership); those responses are skipped here."""
+    d = transcripts.parse(path, EFFORT, excluding)
+    for r in d["reqs"]:
+        del r[EFFORT]
+    return d
 
 
 def list_files():
     """[(kind, path, project, session)]; kind is 'main' (main conversation) or 'agent' (sub-agent, incl. Workflow agents)."""
-    out = []
-    if not os.path.isdir(PROJ):
-        return out
-    for proj in sorted(os.listdir(PROJ)):
-        pd = os.path.join(PROJ, proj)
-        if not os.path.isdir(pd):
-            continue
-        for name in sorted(os.listdir(pd)):
-            path = os.path.join(pd, name)
-            if os.path.isfile(path) and name.endswith(".jsonl"):
-                out.append(("main", path, proj, name[:-6]))
-            elif os.path.isdir(path):
-                sd = os.path.join(path, "subagents")
-                if not os.path.isdir(sd):
-                    continue
-                for a in sorted(os.listdir(sd)):
-                    if a.startswith("agent-") and a.endswith(".jsonl"):
-                        out.append(("agent", os.path.join(sd, a), proj, name))
-                wd = os.path.join(sd, "workflows")
-                if os.path.isdir(wd):
-                    for wf in sorted(os.listdir(wd)):
-                        wfd = os.path.join(wd, wf)
-                        if not os.path.isdir(wfd):
-                            continue
-                        for a in sorted(os.listdir(wfd)):
-                            if a.startswith("agent-") and a.endswith(".jsonl"):
-                                out.append(("agent", os.path.join(wfd, a), proj, name))
-    return out
+    return transcripts.list_files(PROJ, KINDS)
 
 
-def stat_signature(path):
-    try:
-        st = os.stat(path)
-        return [st.st_size, st.st_mtime_ns]
-    except OSError:
-        return None
+stat_signature = transcripts.stat_signature
