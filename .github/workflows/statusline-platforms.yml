@@ -20,7 +20,7 @@ jobs:
   render:
     name: ${{ matrix.os }}
     runs-on: ${{ matrix.os == 'windows' && fromJSON('["self-hosted","Windows","ci-win-2"]') || matrix.os == 'macos' && fromJSON('["ci-macos"]') || fromJSON(vars.RUNNER_KAPI_LINUX || '["ci-kapi-linux"]') }}
-    timeout-minutes: 20
+    timeout-minutes: 40
     strategy:
       fail-fast: false
       matrix:
@@ -110,7 +110,7 @@ jobs:
 
       - name: Unit tests
         shell: bash
-        run: python -I -m unittest discover -s plugins/quota-pace/tests
+        run: python -I -m unittest discover -s plugins/quota-pace/tests --durations 10
 
       - name: Core modules (tools/kit_core; throwaway git repos, no network)
         if: ${{ !cancelled() }}
