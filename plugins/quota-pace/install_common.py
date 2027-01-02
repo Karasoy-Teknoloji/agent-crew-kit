@@ -1152,46 +1152,26 @@ def last_window_task(a, host, python, script):
                         run=lambda *args: run_cmd_sp_task(*args, trigger))
 
 
-SG_TASK_RECORD_PS = r"""
-$ErrorActionPreference = 'Stop'
-. ([scriptblock]::Create((Get-Content -Raw -LiteralPath $env:INSTALL_HIDDEN_PS1)))   # tools/hidden.ps1: the one hidden-task registration (read as text: works under any execution policy)
-$t = New-ScheduledTaskTrigger -Once -At ((Get-Date).Date.AddMinutes([int]$env:INSTALL_SG_MINUTES)) -RepetitionInterval (New-TimeSpan -Minutes 5) -RepetitionDuration (New-TimeSpan -Days 3650)
-$s = New-ScheduledTaskSettingsSet -StartWhenAvailable -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -MultipleInstances IgnoreNew -ExecutionTimeLimit (New-TimeSpan -Minutes 10)
-$s.Priority = 8
-Register-HiddenTask -Name $env:INSTALL_TASK_NAME -Exe $env:INSTALL_TASK_EXE -Argument ($env:INSTALL_TASK_ON + ' "' + $env:INSTALL_TASK_SCRIPT + '" poll') -Trigger $t -Settings $s -Description 'Slack inbox (claude-shared slack-inbox: token-free, every 5 minutes, no model call)'
-"""
+SG_TASK_RECORD_PS = install_job.task_text(
+    TASK_NAMES, install_job.every("-Minutes 5", "((Get-Date).Date.AddMinutes([int]$env:INSTALL_SG_MINUTES))"), "-Minutes 10",
+    "Slack inbox (claude-shared slack-inbox: token-free, every 5 minutes, no model call)", " poll", priority="8")
 
 
-def sg_windows(a, python, claude, tag, home, real_):
+def sg_windows(a, python, claude, host):
     """Windows part of the Slack inbox poller: the `slack-inbox.cmd` read command in ~/.claude/bin (a wrapper, no symlinks without admin)
     and a per-user Task Scheduler task running the clone's inbox.py poll every 5 minutes without any window (headless conhost, see tools/hidden.ps1), or their
     removal. A scratch HOME never reaches the real Task Scheduler."""
     install = a.slack_inbox and not a.remove
     cmd = claude / "bin" / "slack-inbox.cmd"
     if install:
-        generate_write(cmd, f'@"{python}" -I "{posix(SG_DIR / "inbox.py")}" read %*\r\n', tag)
+        generate_write(cmd, f'@"{python}" -I "{posix(SG_DIR / "inbox.py")}" read %*\r\n', host.tag)
     else:
-        delete_file(cmd, tag)
-    exe = str(python)   # tools/hidden.ps1 (New-HiddenAction) wraps it in a headless conhost
+        delete_file(cmd, host.tag)
     wscript = str(SG_INBOX).replace("/", "\\")
-    shell = a.shell or "powershell"
-    if not real_:
-        say(f"{tag}HOME is not the real profile folder: task '{SG_TASK}' left alone.")
-        return True
-    if not install:
-        if a.whatif:
-            say(f"{tag}task scheduler: task '{SG_TASK}' is deleted if it exists")
-            return True
-        ok = run_cmd_task(shell, TASK_DELETE_PS, exe, wscript, name=SG_TASK)
-        say(f"  task scheduler: task '{SG_TASK}' absent/deleted")
-        return ok
-    if a.whatif:
-        say(f"{tag}task scheduler: '{SG_TASK}' (user task, every 5 minutes, starts at :{SG_MINUTES:02d}, no admin rights needed): {exe} -I {wscript} poll")
-        return True
-    if run_cmd_task(shell, SG_TASK_RECORD_PS, exe, wscript, name=SG_TASK):
-        say(f"  [OK] task scheduler: '{SG_TASK}' (every 5 minutes, starts at :{SG_MINUTES:02d}, at startup when the computer was off)")
-        return True
-    return False
+    detail, done = ((f"'{SG_TASK}' (user task, every 5 minutes, starts at :{SG_MINUTES:02d}, no admin rights needed): {python} -I {wscript} poll",
+                     f"'{SG_TASK}' (every 5 minutes, starts at :{SG_MINUTES:02d}, at startup when the computer was off)") if install else
+                    (f"task '{SG_TASK}' is deleted if it exists", f"task '{SG_TASK}' absent/deleted"))
+    return set_job_task(a, host, SG_TASK, python, SG_INBOX, install, SG_TASK_RECORD_PS, detail, done)
 
 
 def sg_link(claude, tag, remove):
@@ -1225,63 +1205,30 @@ def slack_inbox_extra(a, python, claude, tag):
     """Optional token-free Slack inbox poller (install.sh --slack-inbox / install.ps1 -SlackInbox): a 5-minute systemd user timer (Linux), launchd
     agent (macOS) or Task Scheduler task (Windows) that runs the clone's inbox.py poll, plus the ~/.claude/bin/slack-inbox command. Removal with --remove. Same real-home
     rule as the other jobs: a scratch HOME never reaches the real scheduler."""
-    home = Path.home()
-    ok = True
+    host = job_host(a, Path.home(), tag)
     install = a.slack_inbox and not a.remove
-    real_ = install_steps.is_real_home(home, real_home())
-    live = real_ and not a.whatif
     if install and not (SG_INBOX.is_file() and (SG_DIR / "systemd" / f"{SG_UNIT}.service").is_file()):
         say(f"{tag}ERROR: the slack-inbox files are not in this clone: {posix(SG_DIR)} (agent-crew-kit does not ship these tools: tools/slack-triage/ is the team's own add-on; README, Optional team add-ons)")
         return False
     if a.windows:
-        return sg_windows(a, python, claude, tag, home, real_)
+        return sg_windows(a, python, claude, host)
     sg_link(claude, tag, not install)
     if macos():
-        plist = home / "Library" / "LaunchAgents" / f"{SG_LABEL}.plist"
-        domain = f"gui/{os.getuid()}"
-        if not install:
-            if live and plist.exists():
-                launchctl(["bootout", f"{domain}/{SG_LABEL}"], quiet=True)
-            delete_file(plist, tag)
-            return ok
-        generate_write(plist, sg_plist(python), tag)
-        if a.whatif:
-            return ok
-        if not live:
-            say(f"  HOME is not the real home folder: launchctl not run. In a real install: launchctl bootstrap {domain} {posix(plist)}")
-            return ok
-        launchctl(["bootout", f"{domain}/{SG_LABEL}"], quiet=True)
-        return launchctl(["bootstrap", domain, str(plist)])
-    if not (sys.platform.startswith("linux") and shutil.which("systemctl")):
+        if install:
+            return install_job.install_agent(host, SG_LABEL, sg_plist(python), AWAY_AGENT, lambda changed: install_job.reload_agent(host, SG_LABEL))
+        install_job.remove_agent(host, SG_LABEL)
+        return True
+    if not install_job.has_systemd():
         if install:
             say(f"{tag}slack-inbox: no timer installed. Optional crontab line: */5 * * * * \"{python}\" -I \"{posix(SG_INBOX)}\" poll")
-        return ok
-    udir = install_steps.unit_folder(home, real_)
-    svc, tmr = udir / f"{SG_UNIT}.service", udir / f"{SG_UNIT}.timer"
+        return True
+    svc, tmr = unit_files(host, SG_UNIT)
     if not install:
-        if live and (svc.exists() or svc.is_symlink() or tmr.exists() or tmr.is_symlink()):
-            systemctl(["disable", "--now", f"{SG_UNIT}.timer"])
-        for f in (svc, tmr):
-            if f.is_symlink() and not tag:
-                f.unlink()
-            else:
-                delete_file(f, tag)
-        if live:
-            systemctl(["daemon-reload"])
-        return ok
-    tpl = (SG_DIR / "systemd" / f"{SG_UNIT}.service").read_text(encoding="utf-8")
-    svc_text = re.sub(r"(?m)^ExecStart=.*$", lambda m: f"ExecStart={unit_q(python)} -I {unit_q(posix(SG_INBOX))} poll", tpl)
-    sg_unit_write(svc, svc_text, tag)
-    sg_unit_write(tmr, (SG_DIR / "systemd" / f"{SG_UNIT}.timer").read_text(encoding="utf-8"), tag)
-    if a.whatif:
-        return ok
-    if live:
-        ok &= systemctl(["daemon-reload"])
-        ok &= systemctl(["enable", "--now", f"{SG_UNIT}.timer"])
-    else:
-        say("  HOME is not the real home folder: systemctl not run. In a real install: "
-            f"systemctl --user daemon-reload && systemctl --user enable --now {SG_UNIT}.timer")
-    return ok
+        install_job.remove_units(host, (svc, tmr), [["disable", "--now", tmr.name]], links="own", reload="always")
+        return True
+    svc_text = install_job.unit_with_command((SG_DIR / "systemd" / svc.name).read_text(encoding="utf-8"), f"{unit_q(python)} -I {unit_q(posix(SG_INBOX))} poll")
+    install_job.write_units(host, {svc: svc_text, tmr: (SG_DIR / "systemd" / tmr.name).read_text(encoding="utf-8")}, sg_unit_write)
+    return install_job.start_units(host, tmr.name, AWAY_UNIT)
 
 
 def tool_extra(a, python):
