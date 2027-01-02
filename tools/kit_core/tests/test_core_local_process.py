@@ -70,6 +70,17 @@ class Here(unittest.TestCase):
         _, accepted = self.connection()
         self.assertEqual(lp.peer_pid(Writer(accepted.getpeername(), accepted.getsockname())), os.getpid())
 
+    @ANSWERS
+    def test_the_listener_of_a_port_is_found(self):
+        _, accepted = self.connection()
+        self.assertEqual(lp.listener_pid(accepted.getsockname()[1]), os.getpid())
+        with socket.socket() as bound, socket.socket() as wide:
+            bound.bind(("127.0.0.1", 0))
+            self.assertEqual(lp.listener_pid(bound.getsockname()[1]), 0, "bound, but nobody listens")
+            wide.bind(("127.0.0.2", 0))
+            wide.listen(1)
+            self.assertEqual(lp.listener_pid(wide.getsockname()[1]), 0, "another address")
+
     def test_only_me(self):
         with tempfile.TemporaryDirectory() as d:
             f = os.path.join(d, "f")
@@ -229,6 +240,21 @@ class Proc(unittest.TestCase):
             self.assertEqual(self.peer(), 0, rows)
         del self.files["/proc/net/tcp"]
         self.assertEqual(self.peer(), 0)
+
+    def test_the_listener_is_the_process_that_holds_the_listening_socket(self):
+        listening = ("0100007F:ABCD", "00000000:0000", "14")
+        self.tcp(("0100007F:ABCD", "0100007F:1234", "11"), ("00000000:ABCD", "00000000:0000", "12"), ("0100007F:ABCE", "00000000:0000", "12"), listening)
+        self.process(60, 1)
+        self.process(61, 1)
+        self.links = {"/proc/60/fd": {"3": "socket:[11]", "4": "socket:[12]"}, "/proc/61/fd": {"6": "socket:[14]"}}
+        with self.proc():
+            self.assertEqual((lp.listener_pid(0xABCD, windows=False), lp.listener_pid(0xABCF, windows=False)), (61, 0))
+        self.uids["61"] = 1001
+        with self.proc():
+            self.assertEqual(lp.listener_pid(0xABCD, windows=False), 0, "a process of another user")
+        del self.files["/proc/net/tcp"]
+        with self.proc():
+            self.assertIsNone(lp.listener_pid(0xABCD, windows=False), "this system cannot tell")
 
 
 # ------------------------------------------------------------------ the Windows API
@@ -450,10 +476,10 @@ class Windows(unittest.TestCase):
         self.assertEqual(self.m.win_parent(self.m.win_processes(), 7), 9)
 
     @staticmethod
-    def row(local, remote, pid, a="127.0.0.1", b="127.0.0.1"):
+    def row(local, remote, pid, a="127.0.0.1", b="127.0.0.1", state=5):
         def end(ip, port):
             return socket.inet_aton(ip) + struct.pack(">H", port) + b"\xff\xff"   # the upper half of a port field is undefined
-        return struct.pack("<I", 5) + end(a, local) + end(b, remote) + struct.pack("<I", pid)
+        return struct.pack("<I", state) + end(a, local) + end(b, remote) + struct.pack("<I", pid)
 
     def test_the_peer_is_the_owner_of_the_clients_end(self):
         peer = Writer(("127.0.0.1", 50001), ("127.0.0.1", 47000))
@@ -473,6 +499,14 @@ class Windows(unittest.TestCase):
         for ports in ((50002, 47000), (50001, 47001)):
             self.assertEqual(self.m.win_peer_pid(*ports), 0, ports)
         self.assertEqual(self.m.peer_pid(Writer(None, ("127.0.0.1", 47000))), 0)
+
+    def test_the_listener_is_the_owner_of_the_listening_row(self):
+        self.api.sids[9] = ME
+        self.api.rows = [self.row(47000, 50001, 9), self.row(47000, 0, 9, a="0.0.0.0", b="0.0.0.0", state=2), self.row(47001, 0, 9, b="0.0.0.0", state=2),
+                         self.row(47000, 4242, 7, b="0.0.0.0", state=2)]   # the remote port of a listening row has no meaning
+        self.assertEqual((self.m.listener_pid(47000), self.m.listener_pid(47002)), (7, 0))
+        self.assertEqual(self.m.win_peer_pid(47000, 4242), 0, "a listener is no peer")
+        self.assertEqual(self.m.listener_pid(47000, process_sid=lambda pid: OTHER), 0, "a process of another user")
 
     def test_the_table_of_connections_may_grow_while_it_is_read(self):
         self.api.rows = [self.row(50001, 47000, 7)]

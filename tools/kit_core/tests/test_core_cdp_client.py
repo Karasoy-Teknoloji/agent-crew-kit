@@ -52,6 +52,21 @@ class Service(unittest.TestCase):
         self.assertIsNone(cdp.service(self.path, "token"), "nothing listens")
         self.assertEqual(self.waits, [], "without start there is one try")
 
+    def test_a_port_of_another_process_is_no_answer(self):
+        self.write({"port": "4711", "token": "t", "pid": 7})
+        for listener, answer in ((7, (4711, "t")), (None, (4711, "t")), (8, None), (0, None)):
+            self.starts.clear()
+            self.sockets.clear()
+            with mock.patch.object(cdp.local_process, "listener_pid", return_value=listener) as asked:
+                self.assertEqual(cdp.service(self.path, "token", lambda: self.starts.append(1), pid="pid"), answer, listener)
+                asked.assert_called_with(4711)
+                self.assertEqual((self.starts, len(self.sockets)), (([], 1) if answer else ([1], 0)), "nobody else is asked")
+                asked.reset_mock()
+                self.assertEqual(cdp.service(self.path, "token"), (4711, "t"))
+                asked.assert_not_called()
+        self.write({"port": 1, "token": "t"})
+        self.assertIsNone(cdp.service(self.path, "token", pid="pid"), "the file does not name its process")
+
     def test_it_is_started_once_and_asked_again_until_it_answers(self):
         self.write({"port": 1, "token": "t"})
         self.refuse = 3
@@ -75,10 +90,18 @@ class Service(unittest.TestCase):
 
 class Wire:
     def __init__(self, *answers):
-        self.answers, self.sent, self.closed = list(answers), [], 0
+        self.answers, self.sent, self.closed, self.limits = list(answers), [], 0, []
 
     def send(self, text):
         self.sent.append(json.loads(text))
+
+    @contextlib.contextmanager
+    def one_limit(self):
+        self.limits.append(len(self.answers))
+        try:
+            yield
+        finally:
+            self.limits.append(len(self.answers))
 
     def recv(self):
         a = self.answers.pop(0)
@@ -99,6 +122,7 @@ class Commands(unittest.TestCase):
         self.assertEqual(w.sent, [{"id": 1, "method": "Target.createTarget", "params": {"url": "about:blank", "method": "GET"}},
                                   {"id": 2, "method": "Browser.getVersion", "params": {}}])
         self.assertEqual((c.i, w.answers, w.closed), (2, [], 0))
+        self.assertEqual(w.limits, [5, 2, 2, 0], "one limit for each call")
         c.close()
         self.assertEqual(w.closed, 1)
 

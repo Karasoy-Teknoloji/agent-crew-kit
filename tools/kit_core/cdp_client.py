@@ -2,7 +2,7 @@
 """cdp_client: one job in a browser that already runs, over the Chrome DevTools Protocol (CDP), through a local helper or the browser's own port.
 
   service()  port and key of the helper that wrote a connection file; starts it once when nothing answers there
-  Client     one command and its answer, over an open WebSocket (local_ws.Client fits: send, recv, close)
+  Client     one command and its answer, over an open WebSocket (local_ws.Client fits: send, recv, close, one_limit)
   page()     one Playwright page of that browser, given back at the end
 
 Nothing here starts or ends a browser or makes a new browser context. What a side passes: paths, addresses, headers, time limits and, as functions,
@@ -13,14 +13,19 @@ import json
 import socket
 import time
 
+from kit_core import local_process
 
-def service(path, key, start=None, tries=2, pause=1.5):
+
+def service(path, key, start=None, tries=2, pause=1.5, pid=None):
     """(port, value of the field `key`) from the JSON file `path`, whose field "port" a service on 127.0.0.1 answers on; None when none does.
-    start() is called once, after the first try; without it there is one try. `pause`: seconds between two tries."""
+    start() is called once, after the first try; without it there is one try. `pause`: seconds between two tries. `pid`: the field with the process
+    of that service; a port on which another process listens is then no answer, where the system can tell."""
     for n in range(tries):
         try:
             with open(path, encoding="utf-8") as f:
                 d = json.load(f)
+            if pid and local_process.listener_pid(int(d["port"])) not in (None, d[pid]):
+                raise ConnectionRefusedError("another process listens there")
             socket.create_connection(("127.0.0.1", int(d["port"])), timeout=3).close()
             return int(d["port"]), d[key]
         except (OSError, ValueError, KeyError):
@@ -57,15 +62,15 @@ class Client:
     def call(self, method, /, **params):   # positional-only: a command may have a parameter named "method"
         self.i += 1
         self.send(json.dumps({"id": self.i, "method": method, "params": params}))
-        while True:
-            try:
-                m = json.loads(self.recv())
-            except socket.timeout:
-                raise self.silent()
-            if m.get("id") == self.i:
-                if "error" in m:
-                    raise self.failed(m["error"].get("message", "?"))
-                return m.get("result", {})
+        try:
+            with self.ws.one_limit():   # events in between do not extend it
+                while (m := json.loads(self.recv())).get("id") != self.i:
+                    pass
+        except socket.timeout:
+            raise self.silent()
+        if "error" in m:
+            raise self.failed(m["error"].get("message", "?"))
+        return m.get("result", {})
 
 
 @contextlib.contextmanager

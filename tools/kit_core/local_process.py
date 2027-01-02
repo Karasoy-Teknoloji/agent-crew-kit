@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """local_process: who is at the other end, and only-me files, on Linux and Windows with the standard library alone.
 
-A helper that listens on 127.0.0.1 asks: which process of this user is that connection (peer_pid), is a process still the same one (pid_start: a
+A helper that listens on 127.0.0.1 asks: which process of this user is that connection (peer_pid) or listens on a port (listener_pid), is a process still the same one (pid_start: a
 pid is reused), which agent session or shell does a process belong to (claude_pid), and who can read a file (only_me). Linux answers from /proc
 and the mode bits, Windows from its own API through ctypes. An answer that cannot be had is 0, None or "", never a guess.
 
@@ -268,8 +268,8 @@ def win_claude_pid(of=None, chain="", wrapper=None, processes=None, began=None, 
     return (shells[0] if shells else win_shell(table, os.getpid(), wrapper, began, line_of)) or os.getppid()
 
 
-def win_peer_pid(peer, local, process_sid=None):
-    """pid owning the local TCP connection 127.0.0.1:peer -> 127.0.0.1:local (GetExtendedTcpTable, TCP_TABLE_OWNER_PID_ALL). 0 when
+def win_peer_pid(peer, local=None, process_sid=None):
+    """pid owning the local TCP connection 127.0.0.1:peer -> 127.0.0.1:local, without `local` the one listening on 127.0.0.1:peer (GetExtendedTcpTable, TCP_TABLE_OWNER_PID_ALL). 0 when
     not found or not owned by this user. The row is matched by the CLIENT's port, so the server's own end of the connection never answers."""
     n = wintypes.DWORD(0)
     for _ in range(5):
@@ -283,9 +283,10 @@ def win_peer_pid(peer, local, process_sid=None):
         return 0
     loop_addr = socket.inet_aton("127.0.0.1")
     for i in range(struct.unpack_from("<I", buf, 0)[0]):  # MIB_TCPROW_OWNER_PID: state, local addr/port, remote addr/port, pid
-        _, laddr, lp, ra, rp, pid = struct.unpack_from("<6I", buf, 4 + 24 * i)
-        if struct.pack("<I", laddr) == loop_addr and struct.pack("<I", ra) == loop_addr \
-                and socket.ntohs(lp & 0xFFFF) == peer and socket.ntohs(rp & 0xFFFF) == local:
+        state, laddr, lp, ra, rp, pid = struct.unpack_from("<6I", buf, 4 + 24 * i)
+        if (struct.pack("<I", laddr), socket.ntohs(lp & 0xFFFF)) != (loop_addr, peer):
+            continue
+        if state == 2 if local is None else (struct.pack("<I", ra), socket.ntohs(rp & 0xFFFF)) == (loop_addr, local):   # 2: MIB_TCP_STATE_LISTEN
             return pid if (process_sid or win_process_sid)(pid) == win_sid() else 0  # another local user's process is nobody (Linux: uid filter)
     return 0
 
@@ -337,9 +338,9 @@ def claude_pid(of=None, chain="", wrapper=None, windows=WINDOWS, processes=None,
     return None if of else os.getppid()
 
 
-def _socket_inode(near, far):
-    """The inode of the socket at 127.0.0.1:`near` that is connected to 127.0.0.1:`far`; "0" when there is none or it is being closed."""
-    wanted = [f"0100007F:{near:04X}", f"0100007F:{far:04X}"]
+def _socket_inode(near, far=None):
+    """The inode of the socket at 127.0.0.1:`near` that is connected to 127.0.0.1:`far` or, without `far`, listens there; "0" when there is none or it is being closed."""
+    wanted = [f"0100007F:{near:04X}", "00000000:0000" if far is None else f"0100007F:{far:04X}"]
     with open("/proc/net/tcp", encoding="ascii") as f:
         return next((s[9] for s in map(str.split, f.readlines()[1:]) if s[1:3] == wanted), "0")
 
@@ -361,6 +362,17 @@ def _socket_owner(inode):
             except OSError:  # this fd closed since listdir (busy process): skip it, keep scanning the rest
                 continue
     return 0
+
+
+def listener_pid(port, windows=WINDOWS, process_sid=None):
+    """pid of the process of this user that listens on 127.0.0.1:`port`. 0 when there is none, None when this system cannot tell."""
+    if windows:
+        return win_peer_pid(port, None, process_sid)
+    try:
+        inode = _socket_inode(port)
+    except OSError:
+        return None
+    return _socket_owner(inode) if inode != "0" else 0
 
 
 def peer_pid(w, windows=WINDOWS, process_sid=None):
