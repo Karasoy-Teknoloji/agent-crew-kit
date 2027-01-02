@@ -214,8 +214,8 @@ class Git:
             if r.returncode != 0:
                 self.failed("git clone", r.returncode, r.stderr or r.stdout)
                 raise RuntimeError("clone: " + _short((r.stderr or r.stdout).strip()))
-        rc, address = self.run(clone, "config", "--get", "remote.origin.url")
-        if rc != 0 or _repo(address) != _repo(remote):   # the addresses are not named: one can hold a password
+        address = self.read(clone, "config", "--get", "remote.origin.url")   # without what git writes beside its answer (GIT_TRACE, a warning)
+        if address is None or _repo(address) != _repo(remote):   # the addresses are not named: one can hold a password
             raise RuntimeError("clone: %s is not a clone of the repo to share with (its origin is another one or cannot be read); nothing in it was changed. "
                                "Move it away or correct the address of the repo." % clone)
         self._free_index(clone)

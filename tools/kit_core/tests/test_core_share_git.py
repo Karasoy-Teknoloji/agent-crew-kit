@@ -182,6 +182,13 @@ class Share(Folder):
             self.assertEqual((SG.read_text(os.path.join(self.clone, "r", "a.md")), os.path.exists(lock)), ("unsaved work\n", left))
         self.assertEqual(self.failed, [])
 
+    def test_what_git_writes_beside_its_answer_does_not_make_a_clone_foreign(self):
+        t = self.tool({**NAMED, "GIT_TRACE": "1"})
+        t.prepare(self.clone, self.remote)
+        self.other_push()
+        t.prepare(self.clone, self.remote)
+        self.assertEqual((git(self.clone, "rev-parse", "HEAD"), self.failed), (self.head("--format=%H"), []))
+
     def test_the_addresses_of_one_repo(self):
         same = ["https://Host.example.com/Team/x.git", "https://host.example.com/team/x", "https://me:secret@host.example.com/team/x/", "ssh://git@host.example.com:22/team/x.git",
                 "git@host.example.com:team/x.git", "host.example.com:team/x"]
