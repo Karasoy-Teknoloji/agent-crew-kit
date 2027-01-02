@@ -269,7 +269,7 @@
    "needs": []
   },
   "ws_entry": {
-   "version": "1.0.2",
+   "version": "1.0.3",
    "files": [
     "ws_entry.py",
     "tests/test_core_ws_entry.py"
@@ -277,6 +277,30 @@
    "needs": [
     "local_ws"
    ]
+  },
+  "page_address": {
+   "version": "1.0.0",
+   "files": [
+    "page_address.py",
+    "tests/test_core_page_address.py"
+   ],
+   "needs": []
+  },
+  "page_guard": {
+   "version": "1.0.1",
+   "files": [
+    "page_guard.py",
+    "tests/test_core_page_guard.py"
+   ],
+   "needs": []
+  },
+  "session_setup": {
+   "version": "1.0.1",
+   "files": [
+    "session_setup.py",
+    "tests/test_core_session_setup.py"
+   ],
+   "needs": []
   },
   "share_git": {
    "version": "1.1.2",
