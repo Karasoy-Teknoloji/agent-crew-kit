@@ -123,7 +123,8 @@ class CopyInstall(unittest.TestCase):
         self.addCleanup(sys.path.pop, 0)
         import rules_watch
         files = install_common.FILES + install_common.COST_FILES + install_common.LAST_WINDOW_FILES
-        self.assertEqual(sorted(rules_watch.CORE_FILES), sorted({"tools/kit_core/" + os.path.basename(dst) for _, dst, _ in files if "/kit_core/" in dst}))
+        used = {os.path.basename(dst) for _, dst, _ in files if "/kit_core/" in dst} | {n + ".py" for n in core_imports(os.path.join(PLUG, "install_common.py"))}
+        self.assertEqual(sorted(rules_watch.CORE_FILES), sorted("tools/kit_core/" + n for n in used))
 
     def test_removal_deletes_the_folder_but_never_a_file_of_the_user(self):
         root = tempfile.mkdtemp(prefix="core-folder-")
@@ -883,6 +884,67 @@ class SessionLayer(unittest.TestCase):
         found = r.stdout.splitlines()
         self.assertEqual({os.path.basename(p) for p in found}, {"run_state.py", "sessions.py", "session_run.py"}, r.stderr)
         self.assertEqual([p for p in found if not os.path.samefile(os.path.dirname(p), os.path.join(claude, "bin", "kit_core"))], [])
+
+
+class InstallerSteps(unittest.TestCase):
+    """install_common.py over kit_core/install_steps.py: its words, marks and variable names."""
+    def said(self, call, *args, **kw):
+        lines = []
+        with mock.patch.object(install_common, "say", lines.append):
+            result = call(*args, **kw)
+        return result, lines
+
+    def test_files_are_written_kept_and_deleted_in_the_words_of_the_installer(self):
+        with tempfile.TemporaryDirectory(prefix="installer-steps-") as d, mock.patch.object(install_common, "STAMP", "2027-01-15"):
+            f = Path(d) / "bin" / "x.cmd"
+            shown, bak = f.as_posix(), f.as_posix() + ".backup-2027-01-15"
+            self.assertEqual(self.said(install_common.generate_write, f, "a\r\n", "", executable=True), (True, ["write: " + shown]))
+            self.assertEqual(self.said(install_common.generate_write, f, "a\r\n", ""), (False, ["same: " + shown]))
+            self.assertEqual(self.said(install_common.generate_write, f, "b", ""), (True, ["backup: " + bak, "write: " + shown]))
+            self.assertEqual((f.read_bytes(), Path(bak).read_bytes()), (b"b", b"a\r\n"))
+            self.assertEqual(self.said(install_common.delete_file, f, "[-WhatIf] "), (True, ["[-WhatIf] delete: " + shown]))
+            self.assertTrue(f.is_file())
+            self.assertEqual((self.said(install_common.delete_file, f, ""), f.exists()), ((True, ["delete: " + shown]), False))
+
+    def test_a_refused_call_is_shown_in_the_words_of_the_installer(self):
+        refused = subprocess.CompletedProcess([], 3, "", "first\nlast\n")
+        calls = {"systemctl --user x y": lambda: install_common.systemctl(["x", "y"]), "launchctl x y": lambda: install_common.launchctl(["x", "y"]),
+                 "task scheduler (exit 3)": lambda: install_common.run_cmd_task("pwsh", "text", "py", "s.py")}
+        with mock.patch.object(install_common.hidden, "run", lambda *a, **kw: refused):
+            for name, call in calls.items():
+                self.assertEqual(self.said(call), (False, ["  [ERROR] " + name, "    last"]))
+            self.assertEqual(self.said(install_common.launchctl, ["x"], quiet=True), (False, []))
+
+    def test_both_kinds_of_task_get_their_own_variables(self):
+        seen = []
+        common = {"INSTALL_TASK_EXE": "py", "INSTALL_TASK_ON": "-I", "INSTALL_HIDDEN_PS1": str(install_common.HIDDEN_PS1), "INSTALL_TASK_SCRIPT": "s.py"}
+        with mock.patch.object(install_common.hidden, "run", lambda cmd, **kw: seen.append((cmd[-1], kw["env"])) or subprocess.CompletedProcess(cmd, 7, "", "")), \
+                mock.patch.dict(os.environ, {"KEPT": "1"}, clear=True):
+            self.assertTrue(install_common.task_shares("pwsh"))
+            self.said(install_common.run_cmd_task, "pwsh", "text", "py", "s.py", share=True, name="job", extra_env={"MORE": "2"})
+            self.said(install_common.run_cmd_sp_task, "pwsh", "text", "py", "s.py", "trigger --modes resume")
+        self.assertEqual(seen, [
+            (install_common.TASK_SHARES_PS, {"KEPT": "1", "INSTALL_TASK_NAME": install_common.TASK}),
+            ("text", {"KEPT": "1", **common, "INSTALL_TASK_NAME": "job", "INSTALL_TASK_EXTRA": " --share", "INSTALL_SG_MINUTES": "3", "MORE": "2"}),
+            ("text", {"KEPT": "1", **common, "INSTALL_TASK_NAME": install_common.SP_TASK, "INSTALL_SP_TRIGGER": "trigger --modes resume"})])
+
+    def test_without_the_module_the_installer_stops_before_it_writes(self):
+        """A clone in the middle of an update: the installer is the new one, the module is not there yet or is empty."""
+        root = Path(tempfile.mkdtemp(prefix="half-clone-"))
+        self.addCleanup(shutil.rmtree, root, True)
+        clone, home = root / "clone", root / "home"
+        home.mkdir()
+        skip = shutil.ignore_patterns("tests", "__pycache__")
+        shutil.copytree(PLUG, clone / "plugins" / "quota-pace", ignore=skip)
+        shutil.copytree(os.path.join(PLUG, "..", "..", "tools"), clone / "tools", ignore=skip)
+        module = clone / "tools" / "kit_core" / "install_steps.py"
+        for state in ("missing", "empty"):
+            module.unlink() if state == "missing" else module.write_bytes(b"")
+            with self.subTest(module=state):
+                r = subprocess.run([sys.executable, "-I", str(clone / "plugins" / "quota-pace" / "install_common.py"), "--python", sys.executable, "--direct", "--setting"],
+                                   capture_output=True, text=True, timeout=60, env={**os.environ, "HOME": str(home), "USERPROFILE": str(home)})
+                self.assertEqual((r.returncode, r.stdout, list(home.iterdir())), (1, "", []))
+                self.assertIn("ImportError", r.stderr)
 
 
 class QuotaValues(unittest.TestCase):
