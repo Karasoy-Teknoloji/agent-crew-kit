@@ -81,6 +81,9 @@ COST_FILES = [
 ]
 # Optional "last window" mode (install.sh --last-window): the last-window wrapper, its coordinator prompt; needs the cost/share modules above
 LAST_WINDOW_FILES = [
+    ("../../tools/kit_core/run_state.py", "bin/kit_core/run_state.py", "both"),     # bin/last_window.py: its state files, locks and processes
+    ("../../tools/kit_core/sessions.py", "bin/kit_core/sessions.py", "both"),     # the live sessions and their transcripts (imports run_state.py)
+    ("../../tools/kit_core/session_run.py", "bin/kit_core/session_run.py", "both"),     # the relay and the sessions of a run (imports run_state.py)
     ("bin/last_window.py", "bin/last_window.py", "both"),
     ("bin/last-window-prompt.md", "bin/last-window-prompt.md", "both"),
 ]
