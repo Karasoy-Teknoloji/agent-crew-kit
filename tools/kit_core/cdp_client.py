@@ -20,7 +20,7 @@ def service(path, key, start=None, tries=2, pause=1.5, pid=None):
     """(port, value of the field `key`) from the JSON file `path`, whose field "port" a service on 127.0.0.1 answers on; None when none does.
     start() is called once, after the first try; without it there is one try. `pause`: seconds between two tries. `pid`: the field with the process
     of that service; a port on which another process listens is then no answer, where the system can tell, and the process is the third value of the
-    answer: the connection that gets the key asks for it again (local_ws.Client, `owner`), because the port can change hands after this."""
+    answer: the connection that gets the key asks for it again (local_ws.Client, `owner`)."""
     for n in range(tries):
         try:
             with open(path, encoding="utf-8") as f:

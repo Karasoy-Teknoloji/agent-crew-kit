@@ -74,7 +74,7 @@ async def messages(reader, writer, masked_reply):
 class Client:
     """A blocking connection to a WebSocket server on 127.0.0.1. `s` is the socket; its time limit holds for each wait (settimeout for a longer
     one), inside one_limit() for all of them together. `owner`: the pid that must listen on the port, where the system can tell; asked when the
-    connection is open and before a header is sent, so a key never goes to a program that took the port in between."""
+    connection is open and before a header is sent."""
     end = None
 
     def __init__(self, port, path, headers, timeout, owner=None):

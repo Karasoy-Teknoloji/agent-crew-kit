@@ -1,4 +1,5 @@
 """Tests for kit_core/pace_inputs.py (made-up files). Run: python -I -m unittest discover -s tools/kit_core/tests"""
+import errno
 import json
 import os
 import sys
@@ -117,6 +118,17 @@ class Lock(Folder):
         with mock.patch.object(PI, "_hold", given_back):
             self.assertIsNone(PI.acquire_lock(path))
         self.assertEqual(Path(path).read_text(), "7")
+
+    def test_an_old_lock_in_a_folder_without_file_locks_is_taken_over(self):
+        path = self.left_behind()
+
+        def none_here(fd):
+            os.lseek(fd, 1 << 20, os.SEEK_SET)
+            raise OSError(errno.ENOLCK, "No locks available")
+        with mock.patch.object(PI, "_hold", none_here):
+            self.assertEqual(PI.acquire_lock(path), path)
+            self.assertIsNone(PI.acquire_lock(path), "a young one is not")
+        self.assertEqual(Path(path).read_text(), str(os.getpid()))
 
     def test_a_full_disk_leaves_no_lock_behind(self):
         path, full = self.path("lock"), mock.Mock(side_effect=OSError(28, "No space left on device"))

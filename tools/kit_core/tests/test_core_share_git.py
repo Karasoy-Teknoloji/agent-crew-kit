@@ -195,6 +195,8 @@ class Share(Folder):
         self.assertEqual({SG._repo(a) for a in same}, {"host.example.com/team/x"})
         for a in ("https://host.example.com/team/y", "https://host.example.com/other/x", "https://other.example/team/x", "git@host.example.com:team/x2", self.path("x")):
             self.assertNotEqual(SG._repo(a), "host.example.com/team/x", a)
+        self.assertEqual({SG._repo(a) for a in ("https://host.example.com:443/team/x", "http://host.example.com:80/team/x.git")}, {"host.example.com/team/x"})
+        self.assertEqual({SG._repo(a) for a in ("https://host.example.com:8443/team/x", "HTTPS://me@Host.example.com:8443/Team/x.git/")}, {"host.example.com:8443/team/x"})
         here = {SG._repo(a) for a in (self.remote, self.remote + os.sep, self.path("seed", "..", "remote.git"), Path(self.remote).resolve().as_uri())}
         self.assertEqual(len(here), 1, here)
 

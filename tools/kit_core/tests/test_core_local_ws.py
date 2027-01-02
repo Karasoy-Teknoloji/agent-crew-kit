@@ -216,7 +216,7 @@ class Pair(unittest.TestCase):
         here, s = [7], mock.Mock(recv=mock.Mock(return_value=b"HTTP/1.1 101 S\r\n\r\n"))
 
         def connect(*a, **k):
-            here[0] = after   # the port changes hands while the connection is made
+            here[0] = after
             return s
         with mock.patch.object(ws.socket, "create_connection", connect), mock.patch.object(ws.local_process, "listener_pid", side_effect=lambda port: here[0]) as asked:
             for after in (8, 0):
