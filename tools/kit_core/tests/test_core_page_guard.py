@@ -30,6 +30,7 @@ class Page:
 
     async def command(self, tab, method, params):
         self.sent.append((tab, method, params))
+        await asyncio.sleep(0)
         a = self.answers.get(method)
         if a == "hangs":
             await asyncio.sleep(1000)
@@ -174,7 +175,9 @@ class Rendering(unittest.TestCase):
     def test_a_tab_is_kept_drawing(self):
         self.r.start(1)
         self.assertEqual(self.take(), [(1, FOCUS), (1, ENABLE), (1, START)])
-        self.assertEqual(self.seen, [set(), set(), {1}])
+        self.r.start(1)
+        self.assertEqual(self.take(), [(1, FOCUS), (1, ENABLE), (1, START)])
+        self.assertEqual(self.seen, [set(), set(), {1}, {1}, {1}, {1}])
         for method, tab, own in (("Page.screencastFrame", 1, True), ("Page.screencastVisibilityChanged", 1, True), ("Page.frameNavigated", 1, False),
                                  ("Page.screencastFrame", 2, False)):
             self.assertIs(self.r.own_event(tab, method), own, (method, tab))
