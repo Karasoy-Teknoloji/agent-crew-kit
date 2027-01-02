@@ -13,6 +13,7 @@ variable or a default of a side.
 Values a side passes: every path, the length of a step in seconds (pace_math.TEN_MIN), the value of its override variable (None = not set), and
 the defaults and limits of the targets.
 """
+import errno
 import json
 import os
 import tempfile
@@ -94,10 +95,16 @@ def _hold(fd):
 
 def _take_over(path, old):
     """Make the left-behind lock file this run's own, in place: nothing is deleted, so of two runs that saw the same old file one gets it and the other
-    finds it held or young. `old(mtime)`: is it still left behind. OSError when it is gone, held or cannot be written."""
+    finds it held or young. `old(mtime)`: is it still left behind. OSError when it is gone, held or cannot be written. In a folder without file locks
+    (some network drives) only the age counts."""
     fd = os.open(path, os.O_RDWR)
     try:
-        _hold(fd)
+        try:
+            _hold(fd)
+        except OSError as e:
+            if e.errno in (errno.EACCES, errno.EAGAIN):   # another run has it
+                raise
+            os.lseek(fd, 0, os.SEEK_SET)
         if not old(os.fstat(fd).st_mtime):
             return False
         pid = str(os.getpid()).encode("ascii")
