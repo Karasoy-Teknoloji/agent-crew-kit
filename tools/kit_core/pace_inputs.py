@@ -79,8 +79,9 @@ def atomic_write_json(path, obj):
             pass
 
 
-def acquire_lock(path):
-    """Create the lock file: its path, or None while another run holds it. What a failed run does with its lock is the side's decision."""
+def acquire_lock(path, max_age=LOCK_MAX_AGE_S, now=None):
+    """Create the lock file: its path, or None while another run holds it; one older than `max_age` seconds is taken over. What a failed run does with
+    its lock is the side's decision."""
     def try_create():
         try:
             fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
@@ -98,17 +99,12 @@ def acquire_lock(path):
     if try_create():
         return path
     try:
-        age = time.time() - os.path.getmtime(path)
+        if (time.time() if now is None else now) - os.path.getmtime(path) <= max_age:
+            return None
+        os.remove(path)
     except OSError:
-        age = LOCK_MAX_AGE_S + 1
-    if age > LOCK_MAX_AGE_S:
-        try:
-            os.remove(path)
-        except OSError:
-            pass
-        if try_create():
-            return path
-    return None
+        pass   # given back in this moment: nothing to take over
+    return path if try_create() else None
 
 
 def release_lock(lock_path):
