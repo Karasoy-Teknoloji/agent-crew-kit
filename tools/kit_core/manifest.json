@@ -334,10 +334,18 @@
    ]
   },
   "install_steps": {
-   "version": "1.0.0",
+   "version": "1.1.2",
    "files": [
     "install_steps.py",
     "tests/test_core_install_steps.py"
+   ],
+   "needs": []
+  },
+  "install_job": {
+   "version": "1.0.1",
+   "files": [
+    "install_job.py",
+    "tests/test_core_install_job.py"
    ],
    "needs": []
   }

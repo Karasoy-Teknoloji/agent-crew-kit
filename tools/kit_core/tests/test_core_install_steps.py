@@ -1,4 +1,5 @@
 """kit_core/install_steps.py with made-up files and programs: no scheduler is called. Run: python -I -m unittest discover -s tools/kit_core/tests"""
+import ctypes
 import datetime
 import os
 import plistlib
@@ -8,6 +9,7 @@ import sys
 import tempfile
 import types
 import unittest
+import uuid
 from pathlib import Path
 from unittest import mock
 
@@ -82,6 +84,111 @@ class Files(Folder):
         self.assertTrue(S.delete_file(f, "", self.lines.append, WORDS))
         self.assertFalse(f.exists())
         self.assertEqual(self.lines, ["[try] DELETE: " + f.as_posix(), "DELETE: " + f.as_posix()])
+
+
+class Home(Folder):
+    def test_the_user_database_answers_first(self):
+        database = types.SimpleNamespace(getpwuid=lambda n: types.SimpleNamespace(pw_dir=f"/accounts/{n}"))
+        with mock.patch.dict(sys.modules, {"pwd": database}), mock.patch.object(S.os, "getuid", lambda: 7, create=True), \
+                mock.patch.object(S, "_profile_folder", lambda: 1 / 0):
+            self.assertEqual(S.real_home(), Path("/accounts/7"))
+
+    def test_without_it_windows_asks_its_shell_and_others_have_no_answer(self):
+        def refuse():
+            raise OSError("no")
+        for name, folder, expected in (("nt", lambda: Path("/p"), Path("/p")), ("nt", refuse, None), ("posix", lambda: Path("/p"), None)):
+            with mock.patch.dict(sys.modules, {"pwd": None}), mock.patch.object(S, "os", types.SimpleNamespace(name=name)), \
+                    mock.patch.object(S, "_profile_folder", folder):
+                self.assertEqual(S.real_home(), expected)
+
+    def test_the_shell_is_asked_for_the_profile_and_its_text_is_freed(self):
+        calls = []
+
+        def ask(guid, flags, token, found):
+            calls.append((bytes(guid._obj), flags, token))
+            found._obj.value = "/profile"
+            return answer
+        windll = types.SimpleNamespace(shell32=types.SimpleNamespace(SHGetKnownFolderPath=ask), ole32=types.SimpleNamespace(CoTaskMemFree=lambda p: calls.append(p.value)))
+        asked = (uuid.UUID("5E6C858F-0E22-4760-9AFE-EA3317B67173").bytes_le, 0, None)
+        with mock.patch.object(ctypes, "windll", windll, create=True):
+            for answer, expected, seen in ((0, Path("/profile"), [asked, "/profile"]), (1, None, [asked])):
+                calls.clear()
+                self.assertEqual((S._profile_folder(), calls), (expected, seen))
+
+    @unittest.skipUnless(os.name == "nt", "Windows")
+    def test_a_scratch_profile_variable_is_not_the_home(self):
+        with mock.patch.dict(os.environ, {"USERPROFILE": str(self.d), "HOME": str(self.d)}):
+            self.assertTrue(S.real_home().is_dir())
+            self.assertFalse(S.is_real_home(self.d, S.real_home()))
+
+    def test_the_real_home_is_compared_as_a_folder(self):
+        (self.d / "a").mkdir()
+        self.assertTrue(S.is_real_home(self.d / "a" / "..", self.d))
+        self.assertTrue(S.is_real_home(self.d, self.d / "a" / ".."))
+        self.assertFalse(S.is_real_home(self.d / "a", self.d))
+        self.assertIs(S.is_real_home(self.d, None), False)
+
+
+class Units(Folder):
+    def test_another_home_never_gets_the_configured_folder(self):
+        h = Path("/h")
+        for env, real, expected in (({"XDG_CONFIG_HOME": "/x"}, True, "/x"), ({"XDG_CONFIG_HOME": "/x"}, False, "/h/.config"), ({"XDG_CONFIG_HOME": ""}, True, "/h/.config"),
+                                    ({}, True, "/h/.config"), ({}, False, "/h/.config")):
+            with mock.patch.dict(os.environ, env, clear=True):
+                self.assertEqual(S.unit_folder(h, real), Path(expected) / "systemd" / "user")
+
+    def test_lines_for_the_variables_that_are_set(self):
+        with mock.patch.dict(os.environ, {"A": '5% "x"', "B": "", "C": "c", "D": "d"}, clear=True):
+            self.assertEqual(S.env_lines(("C", "A", "B", "NONE")), 'Environment="C=c"\nEnvironment="A=5%% \\"x\\""\n')
+            self.assertEqual(S.env_lines(()), "")
+
+    def test_a_linked_unit_is_replaced_and_a_preview_leaves_it(self):
+        for link, tag, unlinked in ((True, "", 1), (True, "[try] ", 0), (False, "", 0)):
+            path = mock.Mock(is_symlink=lambda: link)
+            self.assertEqual(S.write_unit(path, "text", tag, lambda *a: a), (path, "text", tag))
+            self.assertEqual(path.unlink.call_count, unlinked)
+
+    def clean(self, function, files, *args, tag=""):
+        """The names `function` removes from a folder with these files; what it says and keeps is checked here."""
+        folder = Path(tempfile.mkdtemp(dir=self.d))
+        for name, text in files.items():
+            (folder / name).write_bytes(text.encode("utf-8"))
+        self.lines = []
+        found = function(folder, *args, "a note", tag, self.lines.append, WORDS, lambda p: S.backup_path(p, ".old"))
+        kept = [n[:-4] for n in sorted(os.listdir(folder)) if n.endswith(".old")]
+        for name in kept:
+            self.assertEqual((folder / (name + ".old")).read_bytes(), files[name].encode("utf-8"))
+        self.assertEqual(sorted(os.listdir(folder)), sorted((set(files) if tag else set(files) - set(kept)) | {n + ".old" for n in kept}))
+        shown = [line[len(tag + "a note: "):].split(" -> BACKUP ") for line in self.lines]
+        self.assertEqual(shown, [[(folder / Path(a).name).as_posix(), a + ".old"] for a, _ in shown])
+        self.assertTrue(all(line.startswith(tag + "a note: ") for line in self.lines))
+        names = [Path(a).name for a, _ in shown]
+        self.assertEqual((found, kept), (bool(names), [] if tag else names))
+        return names
+
+    def test_dropins_that_run_the_copied_scripts_go(self):
+        home = Path("/accounts/7")   # not the temporary folder: its name can have a space or, as a short Windows name, a "~"
+        scripts, run = home / "s", (home / "s" / "x.py").as_posix()
+        files = {"b.conf": f'[Service]\nExecStart=\n  ExecStart=/usr/bin/python3 "{run}" --save\n', "a.conf": f"ExecStartPre={run}", "home.conf": "ExecStart=~/s/x.py",
+                 "unit.conf": "ExecStart=%h/s/x.py", "braces.conf": "ExecStart='${HOME}/s/../s/x.py'", "shell.conf": "ExecStart=$HOME/s/x.py",
+                 "own.conf": f"ExecStart=/opt/x.py\nEnvironment=A={run}\n# {run}", "folder.conf": f"ExecStart={scripts.as_posix()} {scripts.as_posix()}-2/x.py", "word.conf": f"ExecStart {run}",
+                 "twice.conf": "ExecStart=~/~/s/x.py", "back.conf": "ExecStart=~/~/../s/x.py", "equals.conf": f"ExecStart=env A=1 {run}", "b.txt": f"ExecStart={run}", "empty.conf": ""}
+        gone = ["a.conf", "b.conf", "back.conf", "braces.conf", "equals.conf", "home.conf", "shell.conf", "unit.conf"]
+        for tag in ("", "[try] "):
+            self.assertEqual(self.clean(S.clean_script_dropins, files, scripts, home, tag=tag), gone)
+
+    def test_dropins_that_only_set_the_times_go(self):
+        files = {"a.conf": "[Timer]\nOnCalendar=\n OnCalendar=17:30 \n\n# a note\n ; another\n", "b.conf": "OnCalendar=daily", "more.conf": "[Timer]\nOnCalendar=daily\nPersistent=true",
+                 "other.conf": "[Unit]\nOnCalendar=daily", "none.conf": "[Timer]\n# OnCalendar=daily\n", "empty.conf": ""}
+        for tag in ("", "[try] "):
+            self.assertEqual(self.clean(S.clean_calendar_dropins, files, tag=tag), ["a.conf", "b.conf"])
+
+    def test_no_folder_and_an_unreadable_dropin_are_left_alone(self):
+        self.assertIs(S.clean_calendar_dropins(self.d / "none", "", "", self.lines.append, WORDS, None), False)
+        (self.d / "a.conf").mkdir()
+        (self.d / "b.conf").write_bytes(b"OnCalendar=\xff")
+        self.assertIs(S.clean_calendar_dropins(self.d, "n", "t", self.lines.append, WORDS, lambda p: p), True)
+        self.assertEqual(len(self.lines), 1)
 
 
 class Links(Folder):

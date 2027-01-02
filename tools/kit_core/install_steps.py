@@ -7,6 +7,7 @@ Values a side passes:
 - `tag`: put before the lines about files. A tag that is not empty means a preview: the line is shown and nothing is written.
 - `backup`: a function that gives the path of the backup of a file (backup_path() with the side's own mark).
 - `run`: how a program is started, with the signature of subprocess.run (kit_core/hidden.py run, or the side's own).
+- `real`: True when the home folder of this run is the account's own (is_real_home()); a run with another home must not reach the scheduler.
 """
 import datetime
 import os
@@ -22,6 +23,44 @@ def _shown(path):
 
 def _last_line(text):
     return "    " + text.strip().splitlines()[-1][:200]
+
+
+# ---- the home folder
+
+def _profile_folder():
+    """Windows: the profile folder from the shell API; None when it gives none."""
+    import ctypes
+
+    class GUID(ctypes.Structure):   # FOLDERID_Profile {5E6C858F-0E22-4760-9AFE-EA3317B67173}
+        _fields_ = [("a", ctypes.c_uint32), ("b", ctypes.c_uint16), ("c", ctypes.c_uint16), ("d", ctypes.c_uint8 * 8)]
+    guid = GUID(0x5E6C858F, 0x0E22, 0x4760, (ctypes.c_uint8 * 8)(0x9A, 0xFE, 0xEA, 0x33, 0x17, 0xB6, 0x71, 0x73))
+    found = ctypes.c_wchar_p()
+    if ctypes.windll.shell32.SHGetKnownFolderPath(ctypes.byref(guid), 0, None, ctypes.byref(found)) != 0:
+        return None
+    path = Path(found.value)
+    ctypes.windll.ole32.CoTaskMemFree(found)
+    return path
+
+
+def real_home():
+    """The account's own home folder from the user database (Windows: from the shell API, not from USERPROFILE, so a scratch USERPROFILE is never
+    taken for it); None when it cannot be determined."""
+    try:
+        import pwd
+        return Path(pwd.getpwuid(os.getuid()).pw_dir)
+    except Exception:
+        pass
+    if os.name == "nt":
+        try:
+            return _profile_folder()
+        except Exception:
+            pass
+    return None
+
+
+def is_real_home(home, real):
+    """True when `home` is the folder `real` (real_home(), which may be None)."""
+    return real is not None and home.resolve() == real.resolve()
 
 
 # ---- files
@@ -108,6 +147,69 @@ def unit_word(value):
     """One word of an ExecStart line: '%' doubled, quoted when it holds a space."""
     value = str(value).replace("%", "%%")
     return f'"{value}"' if " " in value else value
+
+
+def env_lines(names):
+    """`Environment=` lines of a unit for those variables in `names` that the installing shell has set."""
+    return "".join('Environment="%s=%s"\n' % (k, os.environ[k].replace("%", "%%").replace('"', '\\"')) for k in names if os.environ.get(k))
+
+
+def unit_folder(home, real):
+    """The folder of the user's units. XDG_CONFIG_HOME counts only for the real home: a run with another home stays inside that one."""
+    base = Path(os.environ.get("XDG_CONFIG_HOME") or home / ".config") if real else home / ".config"
+    return base / "systemd" / "user"
+
+
+def write_unit(path, text, tag, write):
+    """Write a unit with `write` (path, text, tag); a symlink left by `systemctl link` is replaced, never written through."""
+    if path.is_symlink() and not tag:
+        path.unlink()
+    return write(path, text, tag)
+
+
+def _clean_dropins(folder, is_old, note, tag, say, words, backup):
+    """Back up and remove every *.conf in `folder` whose lines `is_old` recognises, with one line each. Returns True when there was one."""
+    found = False
+    for conf in sorted(folder.glob("*.conf")) if folder.is_dir() else []:
+        try:
+            lines = conf.read_text(encoding="utf-8", errors="replace").splitlines()
+        except OSError:
+            continue
+        if not is_old(lines):
+            continue
+        kept = backup(conf)
+        say(f"{tag}{note}: {_shown(conf)} -> {words['backup']} {_shown(kept)}")
+        if not tag:
+            shutil.copy2(conf, kept)
+            conf.unlink()
+        found = True
+    return found
+
+
+def clean_script_dropins(folder, scripts, home, note, tag, say, words, backup):
+    """The drop-ins of a service whose ExecStart runs something under the folder `scripts`: they break when those copies go away. The others are
+    left alone. Returns True when one was found (then the caller reloads the units)."""
+    top = os.path.normpath(str(scripts)) + os.sep
+
+    def full(word):
+        if word.startswith(("~", "%h", "$")):
+            word = word.replace("%h", str(home)).replace("${HOME}", str(home)).replace("$HOME", str(home)).replace("~", str(home), 1)
+        return os.path.normpath(word)
+
+    def is_old(lines):
+        words_ = [w.strip("\"'") for line in lines if line.strip().startswith("ExecStart") and "=" in line for w in line.split("=", 1)[1].split()]
+        return any(full(w).startswith(top) for w in words_)
+    return _clean_dropins(folder, is_old, note, tag, say, words, backup)
+
+
+def clean_calendar_dropins(folder, note, tag, say, words, backup):
+    """The drop-ins of a timer that set OnCalendar= and nothing else: they win over the times of the timer itself. One with anything else in it is
+    left alone. Returns True when one was found."""
+    def is_old(lines):
+        lines = [line.strip() for line in lines]
+        lines = [line for line in lines if line and line != "[Timer]" and not line.startswith(("#", ";"))]
+        return bool(lines) and all(line.startswith("OnCalendar") for line in lines)
+    return _clean_dropins(folder, is_old, note, tag, say, words, backup)
 
 
 def systemctl(args, run, say, words):

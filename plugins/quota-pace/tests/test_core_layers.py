@@ -906,6 +906,18 @@ class InstallerSteps(unittest.TestCase):
             self.assertTrue(f.is_file())
             self.assertEqual((self.said(install_common.delete_file, f, ""), f.exists()), ((True, ["delete: " + shown]), False))
 
+    def test_old_dropins_of_the_cost_job_are_named_in_the_words_of_the_installer(self):
+        with tempfile.TemporaryDirectory(prefix="installer-steps-") as d, mock.patch.object(install_common, "STAMP", "2027-01-15"):
+            home = Path(d)
+            script, times = home / "script.conf", home / "times.conf"
+            script.write_text("ExecStart=%h/.claude/bin/cost.py", encoding="utf-8")
+            times.write_text("[Timer]\nOnCalendar=17:30", encoding="utf-8")
+            self.assertEqual(self.said(install_common.clean_old_dropin, home, Path("/accounts/7/.claude"), Path("/accounts/7"), "[-WhatIf] "), (True, [
+                f"[-WhatIf] old leftover setting (drop-in) removed, the copy in ~/.claude/bin goes away anyway: {script.as_posix()} -> backup {script.as_posix()}.backup-2027-01-15"]))
+            self.assertEqual(self.said(install_common.clean_old_scheduler_dropin, home, ""), (True, [
+                f"old timer setting (drop-in) removed, it overrode the 2-hourly schedule: {times.as_posix()} -> backup {times.as_posix()}.backup-2027-01-15"]))
+            self.assertEqual(sorted(os.listdir(d)), ["script.conf", "times.conf.backup-2027-01-15"])
+
     def test_a_refused_call_is_shown_in_the_words_of_the_installer(self):
         refused = subprocess.CompletedProcess([], 3, "", "first\nlast\n")
         calls = {"systemctl --user x y": lambda: install_common.systemctl(["x", "y"]), "launchctl x y": lambda: install_common.launchctl(["x", "y"]),
@@ -937,14 +949,16 @@ class InstallerSteps(unittest.TestCase):
         skip = shutil.ignore_patterns("tests", "__pycache__")
         shutil.copytree(PLUG, clone / "plugins" / "quota-pace", ignore=skip)
         shutil.copytree(os.path.join(PLUG, "..", "..", "tools"), clone / "tools", ignore=skip)
-        module = clone / "tools" / "kit_core" / "install_steps.py"
-        for state in ("missing", "empty"):
-            module.unlink() if state == "missing" else module.write_bytes(b"")
-            with self.subTest(module=state):
+        for name in ("install_steps.py", "install_steps.py empty", "install_job.py", "install_job.py empty"):
+            module = clone / "tools" / "kit_core" / name.split()[0]
+            whole = module.read_bytes()
+            module.write_bytes(b"") if name.endswith("empty") else module.unlink()
+            with self.subTest(module=name):
                 r = subprocess.run([sys.executable, "-I", str(clone / "plugins" / "quota-pace" / "install_common.py"), "--python", sys.executable, "--direct", "--setting"],
                                    capture_output=True, text=True, timeout=60, env={**os.environ, "HOME": str(home), "USERPROFILE": str(home)})
                 self.assertEqual((r.returncode, r.stdout, list(home.iterdir())), (1, "", []))
-                self.assertIn("ImportError", r.stderr)
+                self.assertRegex(r.stderr, "(Import|Attribute)Error: ")   # an empty module has no names
+            module.write_bytes(whole)
 
 
 class QuotaValues(unittest.TestCase):
