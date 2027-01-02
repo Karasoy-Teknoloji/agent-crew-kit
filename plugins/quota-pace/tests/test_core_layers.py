@@ -949,14 +949,16 @@ class InstallerSteps(unittest.TestCase):
         skip = shutil.ignore_patterns("tests", "__pycache__")
         shutil.copytree(PLUG, clone / "plugins" / "quota-pace", ignore=skip)
         shutil.copytree(os.path.join(PLUG, "..", "..", "tools"), clone / "tools", ignore=skip)
-        module = clone / "tools" / "kit_core" / "install_steps.py"
-        for state in ("missing", "empty"):
-            module.unlink() if state == "missing" else module.write_bytes(b"")
-            with self.subTest(module=state):
+        for name in ("install_steps.py", "install_steps.py empty", "install_job.py", "install_job.py empty"):
+            module = clone / "tools" / "kit_core" / name.split()[0]
+            whole = module.read_bytes()
+            module.write_bytes(b"") if name.endswith("empty") else module.unlink()
+            with self.subTest(module=name):
                 r = subprocess.run([sys.executable, "-I", str(clone / "plugins" / "quota-pace" / "install_common.py"), "--python", sys.executable, "--direct", "--setting"],
                                    capture_output=True, text=True, timeout=60, env={**os.environ, "HOME": str(home), "USERPROFILE": str(home)})
                 self.assertEqual((r.returncode, r.stdout, list(home.iterdir())), (1, "", []))
-                self.assertIn("ImportError", r.stderr)
+                self.assertRegex(r.stderr, "(Import|Attribute)Error: ")   # an empty module has no names
+            module.write_bytes(whole)
 
 
 class QuotaValues(unittest.TestCase):
