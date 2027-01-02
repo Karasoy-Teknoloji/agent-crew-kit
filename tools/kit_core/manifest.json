@@ -260,6 +260,24 @@
     "local_ws"
     ]
    },
+  "cdp_downloads": {
+   "version": "1.0.1",
+   "files": [
+    "cdp_downloads.py",
+    "tests/test_core_cdp_downloads.py"
+   ],
+   "needs": []
+  },
+  "ws_entry": {
+   "version": "1.0.2",
+   "files": [
+    "ws_entry.py",
+    "tests/test_core_ws_entry.py"
+   ],
+   "needs": [
+    "local_ws"
+   ]
+  },
   "share_git": {
    "version": "1.1.2",
    "files": [
@@ -290,6 +308,14 @@
     "pace_inputs",
     "ranking"
    ]
+  },
+  "install_steps": {
+   "version": "1.0.0",
+   "files": [
+    "install_steps.py",
+    "tests/test_core_install_steps.py"
+   ],
+   "needs": []
   }
  }
 }

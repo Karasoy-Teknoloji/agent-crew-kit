@@ -109,7 +109,11 @@ STATUS = "quota-pace.json"   # ~/.claude/<STATUS>: written by a direct-source (-
 CLONE = SRC.parent.parent
 sys.path.insert(0, str(CLONE / "tools"))   # tools/hidden.py: the one hidden-launch helper (python -I drops the script dir)
 from hidden_loader import hidden  # noqa: E402
+from kit_core import install_steps  # noqa: E402  (files, links, the calls to the scheduler; at the top: without it nothing is installed, not half of it)
+from kit_core.install_steps import create_link as _link_create, delete_link as _link_delete, is_link as _link_exists, unit_word as unit_q  # noqa: E402
 import settings as team_layer  # noqa: E402  (tools/settings.py: the team layer, here its optional migration hook; `settings` names settings.json here)
+# the words of this installer in the lines of install_steps
+WORDS = {"same": "same", "backup": "backup", "write": "write", "delete": "delete", "error": "ERROR", "scheduler": "task scheduler", "exit": "exit"}
 RULES_WATCH = CLONE / "tools" / "rules_watch.py"
 HIDDEN_PS1 = CLONE / "tools" / "hidden.ps1"   # the one hidden-launch helper every Windows task snippet dot-sources
 LOST = CLONE / "tools" / "lost_work.py"
@@ -206,10 +210,7 @@ def places(claude, direct, want):
 
 def backup_name(path):
     """path.backup-<date>; if that exists already (rerun the same day), keep the older backup."""
-    bak = path.with_name(path.name + f".backup-{STAMP}")
-    if bak.exists():
-        bak = path.with_name(path.name + f".backup-{STAMP}-{datetime.datetime.now():%H%M%S}")
-    return bak
+    return install_steps.backup_path(path, f".backup-{STAMP}")
 
 
 def say(msg):
@@ -593,44 +594,6 @@ def clean_old_agents(claude, tag, whatif):
             p.unlink()
 
 
-def _link_exists(p):
-    """True when p is a symlink or a Windows junction (dangling ones included); never follows it."""
-    if p.is_symlink():
-        return True
-    isj = getattr(os.path, "isjunction", None)   # Python 3.12+
-    if isj is not None:
-        return isj(p)
-    try:
-        import stat
-        return getattr(os.lstat(p), "st_reparse_tag", 0) == getattr(stat, "IO_REPARSE_TAG_MOUNT_POINT", -1)
-    except OSError:
-        return False
-
-
-def _link_delete(p):
-    """Remove the link itself, never what it points at: a junction or a Windows directory symlink is a directory entry (rmdir, which
-    removes only the reparse point), a POSIX symlink is a file entry (unlink)."""
-    if os.name == "nt":
-        try:
-            os.rmdir(p)
-            return
-        except OSError:
-            pass
-    os.unlink(p)
-
-
-def _link_create(target, p):
-    """Create p -> target: a directory junction on Windows (no admin or developer mode needed, unlike a symlink), a symlink elsewhere."""
-    if os.name == "nt":
-        try:
-            import _winapi
-            _winapi.CreateJunction(str(target), str(p))
-            return
-        except (ImportError, AttributeError):
-            pass
-    os.symlink(target, p, target_is_directory=True)
-
-
 def agent_link(claude, tag, remove, target=None):
     """~/.claude/agents/claude-shared -> <clone>/agents (see AGENT_SOURCE). Idempotent: a link to the right place is left alone; a link
     that points elsewhere or nowhere (moved or deleted clone) is replaced. Only that one entry is ever touched: a real directory or file
@@ -821,8 +784,7 @@ exit 0
 def task_shares(shell):
     """True when the registered Task Scheduler task of the current user already runs with --share (exit code 7 of the snippet). Replaced by tests."""
     try:
-        r = hidden.run([shell, "-NoProfile", "-NonInteractive", "-Command", TASK_SHARES_PS], capture_output=True, text=True,
-                           encoding="utf-8", errors="replace", env=dict(os.environ, INSTALL_TASK_NAME=TASK), timeout=60)
+        r = install_steps.run_snippet(shell, TASK_SHARES_PS, {"INSTALL_TASK_NAME": TASK}, hidden.run, 60)
     except Exception:
         return False
     return r.returncode == 7
@@ -838,54 +800,18 @@ def task_env(python):
 def run_cmd_task(shell, ps_script, python, script, share=False, name=TASK, extra_env=None):
     """Run a Task Scheduler PowerShell snippet for the CURRENT user only (no admin, no UAC), for the task `name` (the daily cost
     task by default, LOST_TASK for the lost-work job). Replaced by tests."""
-    env = dict(os.environ, INSTALL_TASK_NAME=name, **task_env(python), INSTALL_TASK_SCRIPT=str(script),
+    env = dict(INSTALL_TASK_NAME=name, **task_env(python), INSTALL_TASK_SCRIPT=str(script),
                INSTALL_TASK_EXTRA=" --share" if share else "", INSTALL_SG_MINUTES=str(SG_MINUTES), **(extra_env or {}))
-    try:
-        r = hidden.run([shell, "-NoProfile", "-NonInteractive", "-Command", ps_script], capture_output=True, text=True,
-                           encoding="utf-8", errors="replace", env=env, timeout=120)
-    except Exception as e:
-        say(f"  [ERROR] task scheduler: {e}")
-        return False
-    if r.returncode != 0:
-        say("  [ERROR] task scheduler (exit %d)" % r.returncode)
-        if (r.stderr or r.stdout).strip():
-            say("    " + (r.stderr or r.stdout).strip().splitlines()[-1][:200])
-    return r.returncode == 0
+    return install_steps.run_task(shell, ps_script, env, hidden.run, say, WORDS)
 
 
 def generate_write(dst, text, tag, executable=False):
     """Write a generated file; a different existing file is kept as a backup first. Returns True when something changed."""
-    data = text.encode("utf-8")
-    if dst.exists():
-        if dst.read_bytes() == data:
-            say(f"{tag}same: {posix(dst)}")
-            return False
-        bak = backup_name(dst)
-        say(f"{tag}backup: {posix(bak)}")
-        if not tag:
-            shutil.copy2(dst, bak)
-    say(f"{tag}write: {posix(dst)}")
-    if not tag:
-        dst.parent.mkdir(parents=True, exist_ok=True)
-        dst.write_bytes(data)
-        if executable:
-            dst.chmod(0o755)
-    return True
+    return install_steps.write_file(dst, text, tag, say, WORDS, backup_name, executable)
 
 
 def delete_file(p, tag):
-    if p.exists():
-        say(f"{tag}delete: {posix(p)}")
-        if not tag:
-            p.unlink()
-        return True
-    return False
-
-
-def unit_q(p):
-    """systemd ExecStart token: '%' doubled, quoted when it holds a space."""
-    p = str(p).replace("%", "%%")
-    return f'"{p}"' if " " in p else p
+    return install_steps.delete_file(p, tag, say, WORDS)
 
 
 def clean_old_dropin(dropin_dir, claude, home, tag):
@@ -935,15 +861,7 @@ def clean_old_scheduler_dropin(dropin_dir, tag):
 
 
 def systemctl(args):
-    try:
-        r = hidden.run(["systemctl", "--user", *args], capture_output=True, text=True, timeout=60)
-    except Exception as e:
-        say(f"  [ERROR] systemctl --user {' '.join(args)}: {e}")
-        return False
-    say(f"  [{'OK' if r.returncode == 0 else 'ERROR'}] systemctl --user {' '.join(args)}")
-    if r.returncode != 0 and r.stderr.strip():
-        say("    " + r.stderr.strip().splitlines()[-1][:200])
-    return r.returncode == 0
+    return install_steps.systemctl(args, hidden.run, say, WORDS)
 
 
 # ---------------------------------------------------------------- joining the usage ranking (--share)
@@ -1073,35 +991,14 @@ def macos():
 def generate_plist(python, script, claude, share, env=None):
     """launchd user agent for the record: same times and command as the systemd timer / Task Scheduler task (every 2 hours at :23,
     `cost.py --save [--share]`, low priority). Deterministic bytes, so a re-install is a no-op."""
-    import plistlib
-    env_ = {"PATH": "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"}   # launchd's default PATH has no Homebrew
-    env_.update(env or {})
-    d = {
-        "Label": LAUNCHD_LABEL,
-        "ProgramArguments": [str(python), "-I", posix(script), "--save"] + (["--share"] if share else []),
-        "StartCalendarInterval": [{"Hour": h, "Minute": 23} for h in range(0, 24, 2)],   # a Mac asleep at one of them runs it on wake
-        "Nice": 19,
-        "LowPriorityIO": True,
-        "ProcessType": "Background",
-        "EnvironmentVariables": env_,
-        "StandardOutPath": posix(claude / "cost" / "launchd.log"),
-        "StandardErrorPath": posix(claude / "cost" / "launchd.log"),
-    }
-    return plistlib.dumps(d).decode("utf-8")
+    return install_steps.agent_plist(
+        LAUNCHD_LABEL, [str(python), "-I", posix(script), "--save"] + (["--share"] if share else []), env or {}, posix(claude / "cost" / "launchd.log"),
+        StartCalendarInterval=[{"Hour": h, "Minute": 23} for h in range(0, 24, 2)], Nice=19, LowPriorityIO=True)   # a Mac asleep at one of them runs it on wake
 
 
 def launchctl(args, quiet=False):
     """launchctl <args>; returns True on exit 0. `quiet`: a failure is normal (booting out an agent that is not loaded)."""
-    try:
-        r = hidden.run(["launchctl", *args], capture_output=True, text=True, timeout=60)
-    except Exception as e:
-        say(f"  [ERROR] launchctl {' '.join(args)}: {e}")
-        return False
-    if not quiet:
-        say(f"  [{'OK' if r.returncode == 0 else 'ERROR'}] launchctl {' '.join(args)}")
-        if r.returncode != 0 and (r.stderr or r.stdout).strip():
-            say("    " + (r.stderr or r.stdout).strip().splitlines()[-1][:200])
-    return r.returncode == 0
+    return install_steps.launchctl(args, hidden.run, say, WORDS, quiet)
 
 
 def macos_task(a, python, claude, script, home, tag):
@@ -1251,18 +1148,8 @@ def sp_trigger(a):
 
 def run_cmd_sp_task(shell, ps_script, python, script, trigger="trigger"):
     """Run a Task Scheduler snippet for the CURRENT user only, for the task SP_TASK (no admin). Replaced by tests."""
-    env = dict(os.environ, INSTALL_TASK_NAME=SP_TASK, **task_env(python), INSTALL_TASK_SCRIPT=str(script), INSTALL_SP_TRIGGER=trigger)
-    try:
-        r = hidden.run([shell, "-NoProfile", "-NonInteractive", "-Command", ps_script], capture_output=True, text=True,
-                           encoding="utf-8", errors="replace", env=env, timeout=120)
-    except Exception as e:
-        say(f"  [ERROR] task scheduler: {e}")
-        return False
-    if r.returncode != 0:
-        say("  [ERROR] task scheduler (exit %d)" % r.returncode)
-        if (r.stderr or r.stdout).strip():
-            say("    " + (r.stderr or r.stdout).strip().splitlines()[-1][:200])
-    return r.returncode == 0
+    env = dict(INSTALL_TASK_NAME=SP_TASK, **task_env(python), INSTALL_TASK_SCRIPT=str(script), INSTALL_SP_TRIGGER=trigger)
+    return install_steps.run_task(shell, ps_script, env, hidden.run, say, WORDS)
 
 
 def sp_wrapper(a, claude):
@@ -1444,12 +1331,7 @@ def sg_link(claude, tag, remove):
 
 
 def sg_plist(python):
-    import plistlib
-    d = {"Label": SG_LABEL, "ProgramArguments": [str(python), "-I", posix(SG_INBOX), "poll"], "StartInterval": 300,
-         "RunAtLoad": True, "Nice": 10, "ProcessType": "Background",
-         "EnvironmentVariables": {"PATH": "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"},
-         "StandardOutPath": "/dev/null", "StandardErrorPath": "/dev/null"}
-    return plistlib.dumps(d).decode("utf-8")
+    return install_steps.agent_plist(SG_LABEL, [str(python), "-I", posix(SG_INBOX), "poll"], {}, StartInterval=300, RunAtLoad=True, Nice=10)
 
 
 def sg_unit_write(path, text, tag):
