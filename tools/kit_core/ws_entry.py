@@ -59,7 +59,7 @@ async def prove(reader, writer, key, words=WORDS, wrong=lambda: None, limit=10):
     """On an accepted connection: first the client shows that it holds `key`, then the server does, each for a nonce of the other.
         server: {kind: hello, "nonce"}             client: {kind: proof, proof, "nonce"} and what it says of itself
         server: {kind: accepted, proof}            client: {kind: ready}
-    Returns the client's second message as it came. None: it gave no proof or a wrong one (wrong() is called), did not answer within `limit` seconds
+    Returns the client's message with the proof as it came. None: it gave no proof or a wrong one (wrong() is called), did not answer within `limit` seconds
     each time, or left; the connection is closed. Nothing else is sent or taken before both are done."""
     def send(message):
         writer.write(local_ws.frame(json.dumps(message).encode()))
