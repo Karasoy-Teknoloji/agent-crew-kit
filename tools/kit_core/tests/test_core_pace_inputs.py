@@ -3,6 +3,7 @@ import json
 import os
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -76,6 +77,57 @@ class Lock(Folder):
         at = os.path.getmtime(path)
         self.assertIsNone(PI.acquire_lock(path, 1800, at + 1800))
         self.assertEqual(PI.acquire_lock(path, 1800, at + 1801), path)
+
+    def left_behind(self):
+        path = self.path("lock")
+        Path(path).write_text("1234567890")
+        os.utime(path, (1, 1))
+        return path
+
+    def test_of_two_runs_that_see_the_same_old_lock_one_gets_it(self):
+        path, look, first = self.left_behind(), os.path.getmtime, []
+
+        def seen(p):
+            at = look(p)
+            if not first:   # the other run takes it over between this one's look and its next step
+                first.append(None)
+                first[0] = PI.acquire_lock(path)
+                os.utime(path, (time.time() - 1,) * 2)
+                first.append(os.stat(path).st_mtime)
+            return at
+        with mock.patch.object(PI.os.path, "getmtime", seen):
+            self.assertIsNone(PI.acquire_lock(path))
+        self.assertEqual((first[0], os.stat(path).st_mtime), (path, first[1]), "the lock of the first run is still there")
+        self.assertEqual(Path(path).read_text(), str(os.getpid()))
+
+    def test_a_take_over_that_another_run_is_doing_is_left_to_it(self):
+        path, write, second = self.left_behind(), os.write, []
+        with mock.patch.object(PI.os, "write", lambda fd, data: second.append(PI.acquire_lock(path)) or write(fd, data)):
+            self.assertEqual(PI.acquire_lock(path), path)
+        self.assertEqual(second, [None])
+
+    @unittest.skipIf(os.name == "nt", "an open file is not replaced there")
+    def test_a_lock_given_back_while_it_is_taken_over_is_not_held_by_a_file_that_is_gone(self):
+        path, held = self.left_behind(), PI._hold
+        Path(self.path("other")).write_text("7")
+
+        def given_back(fd):
+            held(fd)
+            os.replace(self.path("other"), path)
+        with mock.patch.object(PI, "_hold", given_back):
+            self.assertIsNone(PI.acquire_lock(path))
+        self.assertEqual(Path(path).read_text(), "7")
+
+    def test_a_full_disk_leaves_no_lock_behind(self):
+        path, full = self.path("lock"), mock.Mock(side_effect=OSError(28, "No space left on device"))
+        with mock.patch.object(PI.os, "write", full):
+            self.assertIsNone(PI.acquire_lock(path, 1800))
+        self.assertFalse(os.path.exists(path))
+        self.assertEqual(PI.acquire_lock(path, 1800), path)
+        os.utime(path, (1, 1))
+        with mock.patch.object(PI.os, "write", full):
+            self.assertIsNone(PI.acquire_lock(path, 1800))
+        self.assertEqual(PI.acquire_lock(path, 1800), path, "the old lock is still an old one")
 
     def test_a_lock_that_another_run_made_in_this_moment_stays(self):
         path = self.path("lock")

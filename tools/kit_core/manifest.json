@@ -97,7 +97,7 @@
    "needs": []
   },
   "pace_inputs": {
-   "version": "1.1.0",
+   "version": "1.1.1",
    "files": [
     "pace_inputs.py",
     "tests/test_core_pace_inputs.py"
