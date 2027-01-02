@@ -171,8 +171,8 @@ class Units(Folder):
         files = {"b.conf": f'[Service]\nExecStart=\n  ExecStart=/usr/bin/python3 "{run}" --save\n', "a.conf": f"ExecStartPre={run}", "home.conf": "ExecStart=~/s/x.py",
                  "unit.conf": "ExecStart=%h/s/x.py", "braces.conf": "ExecStart='${HOME}/s/../s/x.py'", "shell.conf": "ExecStart=$HOME/s/x.py",
                  "own.conf": f"ExecStart=/opt/x.py\nEnvironment=A={run}\n# {run}", "folder.conf": f"ExecStart={scripts.as_posix()} {scripts.as_posix()}-2/x.py", "word.conf": f"ExecStart {run}",
-                 "twice.conf": "ExecStart=~/~/s/x.py", "b.txt": f"ExecStart={run}", "empty.conf": ""}
-        gone = ["a.conf", "b.conf", "braces.conf", "home.conf", "shell.conf", "unit.conf"]
+                 "twice.conf": "ExecStart=~/~/s/x.py", "back.conf": "ExecStart=~/~/../s/x.py", "equals.conf": f"ExecStart=env A=1 {run}", "b.txt": f"ExecStart={run}", "empty.conf": ""}
+        gone = ["a.conf", "b.conf", "back.conf", "braces.conf", "equals.conf", "home.conf", "shell.conf", "unit.conf"]
         for tag in ("", "[try] "):
             self.assertEqual(self.clean(S.clean_script_dropins, files, scripts, self.d, tag=tag), gone)
 

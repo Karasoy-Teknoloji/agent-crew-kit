@@ -109,7 +109,7 @@ STATUS = "quota-pace.json"   # ~/.claude/<STATUS>: written by a direct-source (-
 CLONE = SRC.parent.parent
 sys.path.insert(0, str(CLONE / "tools"))   # tools/hidden.py: the one hidden-launch helper (python -I drops the script dir)
 from hidden_loader import hidden  # noqa: E402
-from kit_core import install_steps  # noqa: E402  (files, links, the calls to the scheduler; at the top: without it nothing is installed, not half of it)
+from kit_core import install_job, install_steps  # noqa: E402  (one scheduled job; files, links, the calls to the scheduler; at the top: without them nothing is installed, not half of it)
 from kit_core.install_steps import create_link as _link_create, delete_link as _link_delete, env_lines, is_link as _link_exists, real_home, unit_word as unit_q  # noqa: E402
 import settings as team_layer  # noqa: E402  (tools/settings.py: the team layer, here its optional migration hook; `settings` names settings.json here)
 # the words of this installer in the lines of install_steps
@@ -728,6 +728,9 @@ def run_check(cmd, stdin, label, timeout=60):
 
 TASK = "cost-daily"   # Windows Task Scheduler task name (the systemd unit is named UNIT)
 
+# the names of this installer in the texts of install_job that register a task
+TASK_NAMES = install_job.TaskNames("INSTALL_HIDDEN_PS1", "tools/hidden.ps1: the one hidden-task registration (read as text: works under any execution policy)",
+                                   "Register-HiddenTask", "Name", "Description", "INSTALL_TASK_NAME", "INSTALL_TASK_EXE", "INSTALL_TASK_ON", "INSTALL_TASK_SCRIPT")
 TASK_RECORD_PS = r"""
 $ErrorActionPreference = 'Stop'
 . ([scriptblock]::Create((Get-Content -Raw -LiteralPath $env:INSTALL_HIDDEN_PS1)))   # tools/hidden.ps1: the one hidden-task registration (read as text: works under any execution policy)
@@ -736,13 +739,9 @@ $s = New-ScheduledTaskSettingsSet -StartWhenAvailable -AllowStartIfOnBatteries -
 $s.Priority = 8
 Register-HiddenTask -Name $env:INSTALL_TASK_NAME -Exe $env:INSTALL_TASK_EXE -Argument ($env:INSTALL_TASK_ON + ' "' + $env:INSTALL_TASK_SCRIPT + '" --save' + $env:INSTALL_TASK_EXTRA) -Trigger $t -Settings $s -Description 'Claude Code cost record, every 2 hours (quota-pace, cost --save [--share]; commits only on a change)'
 """
-LOST_TASK_RECORD_PS = r"""
-$ErrorActionPreference = 'Stop'
-. ([scriptblock]::Create((Get-Content -Raw -LiteralPath $env:INSTALL_HIDDEN_PS1)))   # tools/hidden.ps1: the one hidden-task registration (read as text: works under any execution policy)
-$t = New-ScheduledTaskTrigger -Daily -At '17:30'
-$s = New-ScheduledTaskSettingsSet -StartWhenAvailable -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -MultipleInstances IgnoreNew -ExecutionTimeLimit (New-TimeSpan -Hours 1)
-Register-HiddenTask -Name $env:INSTALL_TASK_NAME -Exe $env:INSTALL_TASK_EXE -Argument ($env:INSTALL_TASK_ON + ' "' + $env:INSTALL_TASK_SCRIPT + '"') -Trigger $t -Settings $s -Description 'Lost work: pushes your own unpushed branches, cleans worktrees and local branches that lose nothing (lost_work.py --push-unpushed --clean-lossless; never main/master/test/dev, never force)'
-"""
+LOST_TASK_RECORD_PS = install_job.task_text(
+    TASK_NAMES, "-Daily -At '17:30'", "-Hours 1",
+    "Lost work: pushes your own unpushed branches, cleans worktrees and local branches that lose nothing (lost_work.py --push-unpushed --clean-lossless; never main/master/test/dev, never force)")
 TASK_DELETE_PS = r"""
 $ErrorActionPreference = 'Stop'
 if (Get-ScheduledTask -TaskName $env:INSTALL_TASK_NAME -ErrorAction SilentlyContinue) { Unregister-ScheduledTask -TaskName $env:INSTALL_TASK_NAME -Confirm:$false }
@@ -786,6 +785,28 @@ def generate_write(dst, text, tag, executable=False):
 
 def delete_file(p, tag):
     return install_steps.delete_file(p, tag, say, WORDS)
+
+
+AWAY_UNIT = "  HOME is not the real home folder: systemctl not run. In a real install: "
+
+
+def job_host(a, home, tag):
+    """Where the steps of install_job run and the functions of this installer they use; built for each job, so a replaced function counts."""
+    return install_job.Host(home, install_steps.is_real_home(home, real_home()), bool(a.whatif), tag, say, generate_write, delete_file, systemctl, launchctl)
+
+
+def unit_files(host, unit):
+    folder = install_steps.unit_folder(host.home, host.real)
+    return folder / f"{unit}.service", folder / f"{unit}.timer"
+
+
+def set_job_task(a, host, name, python, script, install, text, detail, done, away="", **more):
+    """The Windows task `name`: registered with `text` (`install`), or removed. `detail` and `done`: what a preview and the install say about it;
+    `away`: the line under another HOME, when it is not the usual one; `more`: for run_cmd_task."""
+    shell, exe, wscript = a.shell or "powershell", str(python), str(script).replace("/", "\\")   # tools/hidden.ps1 (New-HiddenAction) wraps exe in a headless conhost
+    return install_job.set_task(host, lambda: run_cmd_task(shell, text if install else TASK_DELETE_PS, exe, wscript, name=name, **more),
+                                away or f"HOME is not the real profile folder: task '{name}' left alone.", f"task scheduler: {detail}",
+                                f"  {'[OK] ' if install else ''}task scheduler: {done}", always=not install)
 
 
 def clean_old_dropin(dropin_dir, claude, home, tag):
@@ -1517,55 +1538,26 @@ def stale_extra(a, python, tag):
 def lost_extra(a, python, tag):
     """The daily lost-work job (lost_work.py --push-unpushed from this clone): a Windows per-user task, a systemd user timer on Linux, a
     crontab hint elsewhere; or its removal. Same real-home rule as the cost job: a scratch HOME never reaches the real scheduler."""
-    home = Path.home()
-    ok = True
-    real_ = install_steps.is_real_home(home, real_home())
+    host = job_host(a, Path.home(), tag)
     if a.windows:
-        exe = str(python)   # tools/hidden.ps1 (New-HiddenAction) wraps it in a headless conhost
         wscript = str(LOST_ENTRY).replace("/", "\\")
-        shell = a.shell or "powershell"
-        if not real_:
-            say(f"{tag}HOME is not the real profile folder: task '{LOST_TASK}' left alone.")
-        elif a.whatif:
-            say(f"{tag}task scheduler: '{LOST_TASK}' " + ("is deleted if it exists" if a.remove else
-                f"(user task, daily 17:30, at startup when the computer was off): {exe} -I {wscript}"))
-        elif a.remove:
-            ok &= run_cmd_task(shell, TASK_DELETE_PS, exe, wscript, name=LOST_TASK)
-            say(f"  task scheduler: task '{LOST_TASK}' absent/deleted")
-        elif run_cmd_task(shell, LOST_TASK_RECORD_PS, exe, wscript, name=LOST_TASK):
-            say(f"  [OK] task scheduler: '{LOST_TASK}' (daily 17:30; pushes your own unpushed branches, cleans worktrees and local branches that lose nothing, never force)")
-        else:
-            ok = False
-        return ok
-    if macos() or not (sys.platform.startswith("linux") and shutil.which("systemctl")):
+        detail, done = ((f"'{LOST_TASK}' is deleted if it exists", f"task '{LOST_TASK}' absent/deleted") if a.remove else
+                        (f"'{LOST_TASK}' (user task, daily 17:30, at startup when the computer was off): {python} -I {wscript}",
+                         f"'{LOST_TASK}' (daily 17:30; pushes your own unpushed branches, cleans worktrees and local branches that lose nothing, never force)"))
+        return set_job_task(a, host, LOST_TASK, python, LOST_ENTRY, not a.remove, LOST_TASK_RECORD_PS, detail, done)
+    if macos() or not install_job.has_systemd():
         if not a.remove:
             say(f"{tag}lost work: no timer installed. Optional crontab line: 30 17 * * * \"{python}\" -I \"{posix(LOST_ENTRY)}\"")
-        return ok
-    udir = install_steps.unit_folder(home, real_)
-    svc, tmr = udir / f"{LOST_UNIT}.service", udir / f"{LOST_UNIT}.timer"
-    live = real_ and not a.whatif
+        return True
+    svc, tmr = unit_files(host, LOST_UNIT)
     if a.remove:
-        if live and (svc.exists() or tmr.exists()):
-            systemctl(["disable", "--now", f"{LOST_UNIT}.timer"])
-        delete_file(svc, tag)
-        delete_file(tmr, tag)
-        if live:
-            systemctl(["daemon-reload"])
-        return ok
+        install_job.remove_units(host, (svc, tmr), [["disable", "--now", tmr.name]], reload="always")
+        return True
     tpl = (SRC / "systemd" / f"{LOST_UNIT}.service.in").read_text(encoding="utf-8")
     svc_text = tpl.replace("@EXEC@", f"{unit_q(python)} -I {unit_q(posix(LOST_ENTRY))}") \
         .replace("@ENV@", env_lines(("PATH", "SSH_AUTH_SOCK", "GH_CONFIG_DIR", "XDG_CONFIG_HOME")))
-    generate_write(svc, svc_text, tag)
-    generate_write(tmr, (SRC / "systemd" / f"{LOST_UNIT}.timer").read_text(encoding="utf-8"), tag)
-    if a.whatif:
-        return ok
-    if live:
-        ok &= systemctl(["daemon-reload"])
-        ok &= systemctl(["enable", "--now", f"{LOST_UNIT}.timer"])
-    else:
-        say("  HOME is not the real home folder: systemctl not run. In a real install: "
-            f"systemctl --user daemon-reload && systemctl --user enable --now {LOST_UNIT}.timer")
-    return ok
+    install_job.write_units(host, {svc: svc_text, tmr: (SRC / "systemd" / tmr.name).read_text(encoding="utf-8")})
+    return install_job.start_units(host, tmr.name, AWAY_UNIT)
 
 
 def probe(a, python, place, save):
