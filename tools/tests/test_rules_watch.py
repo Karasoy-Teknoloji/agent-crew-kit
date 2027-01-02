@@ -25,7 +25,7 @@ class GitFixture(unittest.TestCase):
     """An origin repo, a clone with the hook in tools/, and a scratch HOME."""
 
     def setUp(self):
-        self.tmp = Path(tempfile.mkdtemp())
+        self.tmp = Path(tempfile.mkdtemp()).resolve()   # the scripts resolve their own path: no 8.3 short names (Windows) or /var -> /private/var (macOS) in the expected text
         self.addCleanup(shutil.rmtree, self.tmp, True)
         self.env = {**os.environ, "HOME": str(self.tmp / "home"), "USERPROFILE": str(self.tmp / "home"),
                     "GIT_AUTHOR_NAME": "Alice", "GIT_AUTHOR_EMAIL": "a@example.com",
