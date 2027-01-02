@@ -286,6 +286,14 @@
    ],
    "needs": []
   },
+  "page_guard": {
+   "version": "1.0.0",
+   "files": [
+    "page_guard.py",
+    "tests/test_core_page_guard.py"
+   ],
+   "needs": []
+  },
   "share_git": {
    "version": "1.1.2",
    "files": [
