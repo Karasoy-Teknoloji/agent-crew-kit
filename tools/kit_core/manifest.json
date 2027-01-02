@@ -97,7 +97,7 @@
    "needs": []
   },
   "pace_inputs": {
-   "version": "1.0.1",
+   "version": "1.1.0",
    "files": [
     "pace_inputs.py",
     "tests/test_core_pace_inputs.py"
@@ -202,6 +202,26 @@
     "tests/test_core_ranking.py"
    ],
    "needs": []
+  },
+  "share_git": {
+   "version": "1.0.0",
+   "files": [
+    "share_git.py",
+    "tests/test_core_share_git.py"
+   ],
+   "needs": [
+    "hidden"
+   ]
+  },
+  "auto_share": {
+   "version": "1.0.0",
+   "files": [
+    "auto_share.py",
+    "tests/test_core_auto_share.py"
+   ],
+   "needs": [
+    "pace_inputs"
+   ]
   }
  }
 }

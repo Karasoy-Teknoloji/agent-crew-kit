@@ -70,6 +70,20 @@ class Lock(Folder):
         PI.release_lock(path)
         PI.release_lock(None)
 
+    def test_the_age_and_the_time_can_be_given(self):
+        path = self.path("lock")
+        PI.acquire_lock(path)
+        at = os.path.getmtime(path)
+        self.assertIsNone(PI.acquire_lock(path, 1800, at + 1800))
+        self.assertEqual(PI.acquire_lock(path, 1800, at + 1801), path)
+
+    def test_a_lock_that_another_run_made_in_this_moment_stays(self):
+        path = self.path("lock")
+        PI.acquire_lock(path)
+        with mock.patch.object(PI.os.path, "getmtime", side_effect=FileNotFoundError):     # given back before the look at its age, taken again after it
+            self.assertIsNone(PI.acquire_lock(path))
+        self.assertTrue(os.path.exists(path))
+
 
 class Settings(Folder):
     def test_history_rows_are_sorted_and_a_bad_row_is_left_out(self):

@@ -50,7 +50,6 @@ import datetime
 import json
 import logging
 import os
-import random
 import re
 import shutil
 import subprocess
@@ -60,7 +59,7 @@ sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 from hidden_loader import hidden  # noqa: E402  (one hidden-launch helper)
 import settings  # noqa: E402  (the one config-key reader: env, ~/.config/claude-shared, <clone>/team-config)
 import runlog  # noqa: E402  (the rolling run log)
-from kit_core import ranking  # noqa: E402  the arithmetic of the ranking and the daily row
+from kit_core import auto_share, ranking, share_git  # noqa: E402  when to share; the arithmetic of the ranking and the daily row; the work clone and git
 import time
 import types
 
@@ -76,14 +75,7 @@ MODELS = (("opus", "Opus"), ("sonnet", "Sonnet"), ("haiku", "Haiku"), ("fable", 
 HOME = os.path.expanduser("~")
 SETTING = settings.PERSONAL_DIR   # ~/.config/claude-shared: the installer writes person and plan here
 
-# A scanned repo's own config must not run code: command-line -c beats .git/config (fsmonitor, hooks, ssh, pager, external
-# diff, credential helpers, ext:: transport). Same list as tools/lost_work.py (SAFE_GIT); tools/ is not installed next to this file.
-SAFE_GIT = ["-c", "core.fsmonitor=false", "-c", "core.hooksPath=" + os.devnull, "-c", "core.sshCommand=ssh",
-            "-c", "core.pager=cat", "-c", "core.editor=true", "-c", "diff.external=", "-c", "credential.helper=",
-            "-c", "protocol.ext.allow=never", "-c", "protocol.file.allow=user", "-c", "gc.auto=0",
-            "-c", "maintenance.auto=false", "-c", "fetch.fsckObjects=false"]
-GIT_ENV = {**os.environ, "GIT_TERMINAL_PROMPT": "0", "GCM_INTERACTIVE": "never", "LC_ALL": "C"}
-SKIP = {"node_modules", "bin", "obj", "venv", "__pycache__"}
+GIT_ENV = share_git.quiet_environment()
 
 _CHECK = ranking.CONTROL
 
@@ -111,21 +103,6 @@ def person_name():
     return clean_name(name)
 
 
-def git_output(cwd, *args, timeout=30):
-    """stdout of a git command run with the repo-config code-execution switches off, or None on any failure."""
-    try:
-        r = hidden.run(["git", "--no-optional-locks", *SAFE_GIT, "-C", str(cwd), *args], capture_output=True, text=True,
-                           encoding="utf-8", errors="replace", timeout=timeout, env=GIT_ENV, stdin=subprocess.DEVNULL)
-    except (subprocess.TimeoutExpired, OSError) as e:
-        command_error("git " + (args[0] if args else ""), type(e).__name__)
-        return None
-    if r.returncode != 0:
-        if not (args[:1] in (("config",), ("rev-parse",)) and r.returncode == 1):      # `config --get` of an unset key and `rev-parse` outside a repo are answers, not failures
-            command_error("git " + (args[0] if args else ""), r.returncode, r.stderr)
-        return None
-    return r.stdout.strip()
-
-
 def daily_write(level, message, *args):
     """One line in the run log of the scheduled job (tools/runlog.py "cost": ~/.local/state/cost.log, env COST_LOG). Never raises."""
     try:
@@ -145,6 +122,11 @@ def clean(text, n=300):
 def command_error(name, rc, output=""):
     """Log one failed git / gh call. `name` is the program and sub-command only ("git fetch", "gh api"): never the arguments, a remote URL could carry a credential."""
     daily_write(logging.WARNING, "%s failed rc=%s: %s", name, rc, clean(output))
+
+
+# How this plugin runs git: `git` in the job's own clone, (returncode, output); `git_output` in any clone, stdout or None on any failure.
+GIT = share_git.Git(lambda: GIT_ENV, command_error, timeout=GIT_TIME_OVERRUN)
+git, git_output = GIT.run, GIT.read
 
 
 def _command_name(args):
@@ -270,83 +252,17 @@ def root_dir():
     return None
 
 
-def clones(root, depth=2):
-    """Git clones/worktrees under the root (the root's children, and theirs); a clone is not descended into."""
-    found = []
-
-    def walk(d, k):
-        try:
-            names = sorted(os.listdir(d))
-        except OSError:
-            return
-        for name in names:
-            if name.startswith(".") or name in SKIP:
-                continue
-            path = os.path.join(d, name)
-            if os.path.exists(os.path.join(path, ".git")):
-                found.append(path)
-            elif k < depth and os.path.isdir(path):
-                walk(path, k + 1)
-    if os.path.exists(os.path.join(root, ".git")):
-        found.append(root)
-    else:
-        walk(root, 1)
-    return found
-
-
-# Noise that is not work output: lock files, generated EF files, minified/map files, build and vendor folders (matched on the new path).
-NOISE_RE = re.compile(
-    r"(^|/)(package-lock\.json|yarn\.lock|pnpm-lock\.yaml|packages\.lock\.json|[^/]*\.lock"
-    r"|[^/]*\.min\.js|[^/]*\.min\.css|[^/]*\.map|[^/]*ModelSnapshot\.cs|Migrations/[^/]*\.Designer\.cs"
-    r"|[^/]*\.(pdf|cdr|bad|jsonl|svg)|[^/]*\.g\.(i\.)?cs|(bad_REHBER_|PRODUCT_A_)[^/]*)$"   # PRODUCT_A_*, bad_REHBER_*: extensionless CDR/phonebook dumps; pdf: standards/manuals; cdr, bad: CDR/phonebook data dumps; jsonl: machine logs; svg, *.g.cs: generated
-    r"|(^|/)(bin|obj|node_modules|dist|build)/|(^|/)wwwroot/lib/")
-
-
-def numstat_path(path):
-    """New path of a numstat path field (`a => b`, `dir/{a => b}/f`)."""
-    if " => " not in path:
-        return path
-    if "{" in path:
-        path = re.sub(r"\{([^{}]*) => ([^{}]*)\}", r"\2", path)
-        return path.replace("//", "/")
-    return path.split(" => ", 1)[1]
+NOISE_RE = share_git.noise()   # files that are not work output: lock files, generated files, data, build and vendor folders
 
 
 def numstat_parse(text):
-    """{hash: (added, deleted)} from `git log --format=%x01%H --numstat -M`. Binary files (`-`), noise paths (NOISE_RE)
-    and pure renames (0/0) add nothing; a commit that only had such files still appears with (0, 0)."""
-    result, hash_ = {}, None
-    for line in (text or "").split("\n"):
-        if line.startswith("\x01"):
-            hash_ = line[1:].strip()
-            if hash_:
-                result.setdefault(hash_, (0, 0))
-            continue
-        part = line.split("\t", 2)
-        if hash_ is None or len(part) != 3 or not (part[0].isdigit() and part[1].isdigit()):
-            continue
-        added, delete = int(part[0]), int(part[1])
-        if (added == 0 and delete == 0) or NOISE_RE.search(numstat_path(part[2])):
-            continue
-        a, d = result[hash_]
-        result[hash_] = (a + added, d + delete)
-    return result
+    return share_git.numstat(text, NOISE_RE)
 
 
 def commits_and_lines(mail, root, hour=24):
     """(commits, added lines, deleted lines) of the own commits of the last `hour` hours that are on the integration branch of
     any clone under `root`; the same commit seen in two clones counts once. None when unknown."""
-    if not mail or not root:
-        return None
-    total = {}
-    for clone in clones(root):
-        for ref in ("origin/dev", "origin/main", "origin/master"):
-            if git_output(clone, "rev-parse", "--verify", "-q", ref + "^{commit}") is not None:
-                out = git_output(clone, "-c", "core.quotepath=false", "log", ref, "--no-merges", "--numstat", "-M", "--since=%d hours ago" % hour, "-F", "-i",
-                                "--author=" + mail, "--format=%x01%H", timeout=120)
-                total.update(numstat_parse(out))
-                break
-    return len(total), sum(a for a, _ in total.values()), sum(d for _, d in total.values())
+    return GIT.own_commits(mail, root, NOISE_RE, hour)
 
 
 def github_org():
@@ -802,40 +718,11 @@ def remote_address():
     return setting_value("remote", "CLAUDE_SHARED_REMOTE")
 
 
-def git(clone, *args, timeout=GIT_TIME_OVERRUN):
-    """(returncode, output) of a git command in the job's own clone (credential helpers stay on for the push; hooks are off)."""
-    cmd = ["git", "-c", "core.hooksPath=" + os.devnull, "-c", "core.fsmonitor=false", "-c", "gc.auto=0", "-C", str(clone), *args]
-    try:
-        r = hidden.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout,
-                           env=GIT_ENV, stdin=subprocess.DEVNULL)
-    except (subprocess.TimeoutExpired, OSError) as e:
-        command_error("git " + (args[0] if args else ""), type(e).__name__)
-        return 1, type(e).__name__
-    if r.returncode != 0 and not (args[:1] == ("diff",) and r.returncode == 1):     # `diff --quiet` answers 1 when there is a difference
-        command_error("git " + (args[0] if args else ""), r.returncode, r.stdout + r.stderr)
-    return r.returncode, (r.stdout + r.stderr).strip()
-
-
 def prepare_clone(clone, remote):
     """The job's clone, reset to the remote main (it is the job's own: nothing in it is precious). Raises RuntimeError."""
     if not remote:
         raise RuntimeError(REMOTE_MISSING)
-    if not os.path.isdir(os.path.join(clone, ".git")):
-        os.makedirs(os.path.dirname(clone), exist_ok=True)
-        try:
-            r = hidden.run(["git", "clone", "--quiet", "--branch", "main", remote, clone], capture_output=True, text=True,
-                               encoding="utf-8", errors="replace", timeout=300, env=GIT_ENV, stdin=subprocess.DEVNULL)
-        except (subprocess.TimeoutExpired, OSError) as e:
-            command_error("git clone", type(e).__name__)
-            raise RuntimeError("clone: %s" % type(e).__name__)
-        if r.returncode != 0:
-            command_error("git clone", r.returncode, r.stderr or r.stdout)
-            raise RuntimeError("clone: " + (r.stderr or r.stdout).strip().replace("\n", " ")[:200])
-    for args in (("fetch", "--quiet", "origin", "main"), ("checkout", "--quiet", "-B", "main", "origin/main"),
-                 ("reset", "--quiet", "--hard", "origin/main"), ("clean", "-fdq")):
-        rc, out = git(clone, *args)
-        if rc != 0:
-            raise RuntimeError("git %s: %s" % (args[0], out.replace("\n", " ")[:200]))
+    GIT.prepare(clone, remote)
 
 
 ROLES = ("developer", "tester", "manager")   # people.json roles; only "developer" takes board work and owns triage
@@ -898,11 +785,9 @@ def read_files(clone, names):
     out = {}
     for name in sorted(set(names)):
         path = os.path.join(clone, *REPORT_DIR.split("/"), file_name(name) + ".md")
-        try:
-            with open(path, encoding="utf-8") as f:
-                out[name] = file_lines(f.read())
-        except OSError:
-            pass
+        text = share_git.read_text(path)
+        if text is not None:
+            out[name] = file_lines(text)
     return out
 
 
@@ -933,10 +818,7 @@ def last_times(clone, names, now=None):
     return out
 
 
-def write(path, text):
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    with open(path, "w", encoding="utf-8", newline="\n") as f:
-        f.write(text)
+write = share_git.write_text
 
 
 def one_attempt(clone, remote, record, today, automatic=False, change=False):
@@ -953,11 +835,7 @@ def one_attempt(clone, remote, record, today, automatic=False, change=False):
     if person not in lookup.values():
         raise RuntimeError("'%s' is not in people.json: no row written" % person)
     path = os.path.join(clone, *REPORT_DIR.split("/"), file_name(person) + ".md")
-    try:
-        with open(path, encoding="utf-8") as f:
-            existing = f.read()
-    except OSError:
-        existing = ""
+    existing = share_git.read_existing(path, "%s is unreadable: no row written" % path)
     apply_scope(record, file_lines(existing))
     summary = ""
     week_path = V.file_path(os.path.join(clone, *REPORT_DIR.split("/")), file_name(person))
@@ -994,20 +872,8 @@ def one_attempt(clone, remote, record, today, automatic=False, change=False):
     every = read_files(clone, lookup.values())
     write(os.path.join(clone, *REPORT_DIR.split("/"), RANKING_FILE),
         ranking_text(every, today, github_commits(lookup, today), last_times(clone, lookup.values()), read_week(clone, lookup.values()), read_roles(clone)))
-    git(clone, "add", "--", REPORT_DIR)
-    rc, _ = git(clone, "diff", "--cached", "--quiet")
-    if rc == 0:
-        return "no change"
     message = "chore(usage): %s %s" % (person, today) + (" · " + summary if summary else "")
-    rc, out = git(clone, "commit", "--quiet", "-m", message)
-    if rc != 0 and "identity" in out.lower():   # no git identity configured on this machine: commit under the person's name
-        rc, out = git(clone, "-c", "user.name=" + person, "-c", "user.email=usage@claude-shared.invalid", "commit", "--quiet", "-m", message)
-    if rc != 0:
-        raise RuntimeError("commit: " + out.replace("\n", " ")[:200])
-    rc, out = git(clone, "push", "--quiet", "origin", "HEAD:main")
-    if rc != 0:
-        raise RuntimeError("push: " + out.replace("\n", " ")[:200])
-    return "pushed"
+    return "pushed" if GIT.publish(clone, REPORT_DIR, message, person, "usage@claude-shared.invalid") else "no change"
 
 
 def access_check(person=None, clone=None, remote=None):
@@ -1021,8 +887,11 @@ def access_check(person=None, clone=None, remote=None):
         return False, str(e)
     if person is not None and person not in read_people(clone).values():
         return False, "'%s' is not in people.json on the main branch of the shared repo (add it and commit to main first)" % person
-    rc, out = git(clone, "push", "--dry-run", "--quiet", "origin", "HEAD:main")
-    return rc == 0, "" if rc == 0 else "push: " + out.replace("\n", " ")[:200]
+    try:
+        GIT.push(clone, only_try=True)
+    except RuntimeError as e:
+        return False, str(e)
+    return True, ""
 
 
 # ------------------------------------------------------------------ the status line's automatic share
@@ -1042,81 +911,38 @@ def auto_path(name):
 def auto_interval_hour():
     """Hours between checks: `share_interval_hour` in <claude dir>/pace-plan.json (a positive number), else AUTO_INTERVAL_HOUR."""
     import cost
-    try:
-        with open(os.path.join(cost.CLAUDE, "pace-plan.json"), encoding="utf-8-sig") as f:
-            v = json.load(f).get("share_interval_hour")
-    except (OSError, ValueError, AttributeError):
-        return AUTO_INTERVAL_HOUR
-    return float(v) if isinstance(v, (int, float)) and not isinstance(v, bool) and 0 < v <= 24 * 30 else AUTO_INTERVAL_HOUR
+    return auto_share.interval_hours(os.path.join(cost.CLAUDE, "pace-plan.json"), "share_interval_hour", AUTO_INTERVAL_HOUR)
 
 
 def read_auto_status():
-    try:
-        with open(auto_path("share-status.json"), encoding="utf-8") as f:
-            d = json.load(f)
-        return d if isinstance(d, dict) else {}
-    except (OSError, ValueError):
-        return {}
+    return auto_share.read_state(auto_path("share-status.json"))
 
 
 def auto_required(status, now, interval_hour):
     """True when the last check is at least `interval_hour` hours old (or there never was one)."""
-    last = status.get("last_check")
-    if not isinstance(last, (int, float)) or isinstance(last, bool):
-        return True
-    return now - last >= interval_hour * 3600
+    return auto_share.due(status, "last_check", now, interval_hour)
 
 
 def auto_decision(quota, status):
     """'skip' (no usable weekly %), 'no change' (same integer % as the last push) or 'push'. Nothing else counts."""
-    if quota is None:
-        return "skip"
-    return "no change" if status.get("pushed_quota") == quota else "push"
+    return auto_share.decision(quota, status.get("pushed_quota"), ("skip", "no change", "push"))
 
 
 def write_auto_status(status, now, interval_hour):
     """Save the state and move the marker to the next due time."""
-    status["last_check"] = now
-    path = auto_path("share-status.json")
     try:
-        os.makedirs(os.path.dirname(path), exist_ok=True)
-        tmp = path + ".tmp%d" % os.getpid()
-        with open(tmp, "w", encoding="utf-8") as f:
-            json.dump(status, f)
-        os.replace(tmp, path)
-        marker = auto_path("share-following")
-        with open(marker, "a"):
-            pass
-        os.utime(marker, (now, now + interval_hour * 3600))
+        auto_share.save(auto_path("share-status.json"), auto_path("share-following"), status, "last_check", now, interval_hour)
     except OSError as e:
         write_log("warning: share state not written: %s" % type(e).__name__)
 
 
 def get_auto_lock(now):
-    """Take share.lock (O_EXCL). A lock older than AUTO_LOCK_OLD seconds is stale and taken over. False = a share is running."""
-    path = auto_path("share.lock")
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    for _ in (1, 2):
-        try:
-            os.close(os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY))
-            return True
-        except FileExistsError:
-            try:
-                if now - os.stat(path).st_mtime < AUTO_LOCK_OLD:
-                    return False
-                os.unlink(path)
-            except OSError:
-                return False
-        except OSError:
-            return False
-    return False
+    """Take share.lock. A lock older than AUTO_LOCK_OLD seconds is stale and taken over. False = a share is running."""
+    return auto_share.take_lock(auto_path("share.lock"), now, AUTO_LOCK_OLD)
 
 
 def auto_lock_release():
-    try:
-        os.unlink(auto_path("share.lock"))
-    except OSError:
-        pass
+    auto_share.release_lock(auto_path("share.lock"))
 
 
 # ------------------------------------------------------------------ the job
@@ -1138,17 +964,9 @@ def share(ranking=False, dry=False, now=None, automatic=False, prepare=None):
 def _push(record, today, automatic=False, change=False):
     """Push attempts (each one re-fetches and resets the job's clone to origin/main, then redoes the row on the fresh base, which is
     what a pull --rebase would give). Returns (result or None, error)."""
-    clone, remote, error = clone_path(), remote_address(), None
-    for attempt in range(PUSH_ATTEMPT):
-        try:
-            return one_attempt(clone, remote, record, today, automatic, change), None
-        except RuntimeError as e:
-            error = str(e)
-            if "people.json" in error or error == REMOTE_MISSING:
-                break
-            if attempt < PUSH_ATTEMPT - 1:
-                time.sleep(1 + random.random() * 3)
-    return None, error
+    clone, remote = clone_path(), remote_address()
+    return share_git.retry(lambda: one_attempt(clone, remote, record, today, automatic, change), PUSH_ATTEMPT,
+                           lambda error: "people.json" in error or error == REMOTE_MISSING)
 
 
 def _auto(now, prepare):
