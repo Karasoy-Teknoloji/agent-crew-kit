@@ -167,14 +167,15 @@ class Units(Folder):
         return names
 
     def test_dropins_that_run_the_copied_scripts_go(self):
-        scripts, run = self.d / "s", (self.d / "s" / "x.py").as_posix()
+        home = Path("/accounts/7")   # not the temporary folder: its name can have a space or, as a short Windows name, a "~"
+        scripts, run = home / "s", (home / "s" / "x.py").as_posix()
         files = {"b.conf": f'[Service]\nExecStart=\n  ExecStart=/usr/bin/python3 "{run}" --save\n', "a.conf": f"ExecStartPre={run}", "home.conf": "ExecStart=~/s/x.py",
                  "unit.conf": "ExecStart=%h/s/x.py", "braces.conf": "ExecStart='${HOME}/s/../s/x.py'", "shell.conf": "ExecStart=$HOME/s/x.py",
                  "own.conf": f"ExecStart=/opt/x.py\nEnvironment=A={run}\n# {run}", "folder.conf": f"ExecStart={scripts.as_posix()} {scripts.as_posix()}-2/x.py", "word.conf": f"ExecStart {run}",
                  "twice.conf": "ExecStart=~/~/s/x.py", "back.conf": "ExecStart=~/~/../s/x.py", "equals.conf": f"ExecStart=env A=1 {run}", "b.txt": f"ExecStart={run}", "empty.conf": ""}
         gone = ["a.conf", "b.conf", "back.conf", "braces.conf", "equals.conf", "home.conf", "shell.conf", "unit.conf"]
         for tag in ("", "[try] "):
-            self.assertEqual(self.clean(S.clean_script_dropins, files, scripts, self.d, tag=tag), gone)
+            self.assertEqual(self.clean(S.clean_script_dropins, files, scripts, home, tag=tag), gone)
 
     def test_dropins_that_only_set_the_times_go(self):
         files = {"a.conf": "[Timer]\nOnCalendar=\n OnCalendar=17:30 \n\n# a note\n ; another\n", "b.conf": "OnCalendar=daily", "more.conf": "[Timer]\nOnCalendar=daily\nPersistent=true",

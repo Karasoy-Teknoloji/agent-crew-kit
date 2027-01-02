@@ -912,7 +912,7 @@ class InstallerSteps(unittest.TestCase):
             script, times = home / "script.conf", home / "times.conf"
             script.write_text("ExecStart=%h/.claude/bin/cost.py", encoding="utf-8")
             times.write_text("[Timer]\nOnCalendar=17:30", encoding="utf-8")
-            self.assertEqual(self.said(install_common.clean_old_dropin, home, home / ".claude", home, "[-WhatIf] "), (True, [
+            self.assertEqual(self.said(install_common.clean_old_dropin, home, Path("/accounts/7/.claude"), Path("/accounts/7"), "[-WhatIf] "), (True, [
                 f"[-WhatIf] old leftover setting (drop-in) removed, the copy in ~/.claude/bin goes away anyway: {script.as_posix()} -> backup {script.as_posix()}.backup-2027-01-15"]))
             self.assertEqual(self.said(install_common.clean_old_scheduler_dropin, home, ""), (True, [
                 f"old timer setting (drop-in) removed, it overrode the 2-hourly schedule: {times.as_posix()} -> backup {times.as_posix()}.backup-2027-01-15"]))
