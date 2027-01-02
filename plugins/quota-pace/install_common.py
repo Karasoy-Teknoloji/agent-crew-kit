@@ -796,11 +796,12 @@ def unit_files(host, unit):
     return folder / f"{unit}.service", folder / f"{unit}.timer"
 
 
-def set_job_task(a, host, name, python, script, install, text, detail, done, away="", **more):
+def set_job_task(a, host, name, python, script, install, text, detail, done, away="", run=None, **more):
     """The Windows task `name`: registered with `text` (`install`), or removed. `detail` and `done`: what a preview and the install say about it;
-    `away`: the line under another HOME, when it is not the usual one; `more`: for run_cmd_task."""
+    `away`: the line under another HOME, when it is not the usual one; `run`: in the place of run_cmd_task; `more`: for run_cmd_task."""
     shell, exe, wscript = a.shell or "powershell", str(python), str(script).replace("/", "\\")   # tools/hidden.ps1 (New-HiddenAction) wraps exe in a headless conhost
-    return install_job.set_task(host, lambda: run_cmd_task(shell, text if install else TASK_DELETE_PS, exe, wscript, name=name, **more),
+    args = shell, text if install else TASK_DELETE_PS, exe, wscript
+    return install_job.set_task(host, lambda: run(*args) if run else run_cmd_task(*args, name=name, **more),
                                 away or f"HOME is not the real profile folder: task '{name}' left alone.", f"task scheduler: {detail}",
                                 f"  {'[OK] ' if install else ''}task scheduler: {done}", always=not install)
 
@@ -1043,13 +1044,9 @@ def cost_timer(a, host, python, claude, script):
     return install_job.start_units(host, tmr.name, AWAY_UNIT)
 
 # ---------------------------------------------------------------- "last window" (install.sh --last-window)
-SP_TASK_RECORD_PS = r"""
-$ErrorActionPreference = 'Stop'
-. ([scriptblock]::Create((Get-Content -Raw -LiteralPath $env:INSTALL_HIDDEN_PS1)))   # tools/hidden.ps1: the one hidden-task registration (read as text: works under any execution policy)
-$t = New-ScheduledTaskTrigger -Once -At (Get-Date).Date -RepetitionInterval (New-TimeSpan -Minutes 5) -RepetitionDuration (New-TimeSpan -Days 3650)
-$s = New-ScheduledTaskSettingsSet -StartWhenAvailable -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -MultipleInstances IgnoreNew -ExecutionTimeLimit (New-TimeSpan -Hours 8)
-Register-HiddenTask -Name $env:INSTALL_TASK_NAME -Exe $env:INSTALL_TASK_EXE -Argument ($env:INSTALL_TASK_ON + ' "' + $env:INSTALL_TASK_SCRIPT + '" ' + $env:INSTALL_SP_TRIGGER) -Trigger $t -Settings $s -Description 'Claude Code last-window (quota-pace, last-window trigger, every 5 minutes): last window, 5-hour resume alarm, burn mode'
-"""
+SP_TASK_RECORD_PS = install_job.task_text(
+    TASK_NAMES, install_job.every("-Minutes 5"), "-Hours 8",
+    "Claude Code last-window (quota-pace, last-window trigger, every 5 minutes): last window, 5-hour resume alarm, burn mode", " ", "INSTALL_SP_TRIGGER")
 
 
 def sp_trigger(a):
@@ -1122,60 +1119,37 @@ def last_window_extra(a, python, claude, tag, script):
     else:
         generate_write(wrapper, body, tag, executable=True)
 
-    real_ = install_steps.is_real_home(home, real_home())
+    host = job_host(a, home, tag)
     if a.windows:
-        exe = str(python)   # tools/hidden.ps1 (New-HiddenAction) wraps it in a headless conhost
-        wscript = str(script).replace("/", "\\")
-        shell = a.shell or "powershell"
-        if a.remove:
-            if not real_:
-                say(f"{tag}HOME is not the real profile folder: task '{SP_TASK}' left alone.")
-            elif a.whatif:
-                say(f"{tag}task scheduler: task '{SP_TASK}' is deleted if it exists")
-            else:
-                ok &= run_cmd_sp_task(shell, TASK_DELETE_PS, exe, wscript)
-                say(f"  task scheduler: task '{SP_TASK}' absent/deleted")
-        elif not real_:
-            say(f"{tag}HOME is not the real profile folder: task scheduler not run (in a real install task '{SP_TASK}' checks the gate every 5 minutes).")
-        elif a.whatif:
-            say(f"{tag}task scheduler: '{SP_TASK}' (user task, every 5 minutes, no admin rights needed): {exe} -I {wscript} {sp_trigger(a)}")
-        elif run_cmd_sp_task(shell, SP_TASK_RECORD_PS, exe, wscript, sp_trigger(a)):
-            say(f"  [OK] task scheduler: '{SP_TASK}' (every 5 minutes; {sp_trigger(a)}: starts work only in a mode whose gate is open)")
-        else:
-            ok = False
-        return ok
+        return last_window_task(a, host, python, script)
     if macos():
         say(f"{tag}macOS: no timer installed (only the `last-window` command). By hand: launchd or cron running `last-window {sp_trigger(a)}` every 5 minutes.")
-        return ok
-    if not (sys.platform.startswith("linux") and shutil.which("systemctl")):
+        return True
+    if not install_job.has_systemd():
         if not a.remove:
             say(f"{tag}no timer (Linux without systemd). Optional crontab line: */5 * * * * \"{python}\" -I \"{posix(script)}\" {sp_trigger(a)}")
-        return ok
-    udir = install_steps.unit_folder(home, real_)
-    svc, tmr = udir / f"{SP_UNIT}.service", udir / f"{SP_UNIT}.timer"
-    live = real_ and not a.whatif
+        return True
+    svc, tmr = unit_files(host, SP_UNIT)
     if a.remove:
-        if live and (svc.exists() or tmr.exists()):
-            systemctl(["disable", "--now", f"{SP_UNIT}.timer"])
-        delete_file(svc, tag)
-        delete_file(tmr, tag)
-        if live:
-            systemctl(["daemon-reload"])
+        install_job.remove_units(host, (svc, tmr), [["disable", "--now", tmr.name]], reload="always")
         say(f"{tag}The shared record (reports/last-window/) and the local runlog {posix(claude / 'last-window')} are kept.")
-        return ok
+        return True
     tpl = (SRC / "systemd" / f"{SP_UNIT}.service.in").read_text(encoding="utf-8")
     svc_text = tpl.replace("@EXEC@", f"{unit_q(python)} -I {unit_q(posix(script))}").replace("@TRIGGER@", sp_trigger(a)).replace("@ENV@", sp_env()).replace("@GITORG@", sp_git_org())
-    generate_write(svc, svc_text, tag)
-    generate_write(tmr, (SRC / "systemd" / f"{SP_UNIT}.timer").read_text(encoding="utf-8"), tag)
-    if a.whatif:
-        return ok
-    if live:
-        ok &= systemctl(["daemon-reload"])
-        ok &= systemctl(["enable", "--now", f"{SP_UNIT}.timer"])
-    else:
-        say("  HOME is not the real home folder: systemctl not run. In a real install: "
-            f"systemctl --user daemon-reload && systemctl --user enable --now {SP_UNIT}.timer")
-    return ok
+    install_job.write_units(host, {svc: svc_text, tmr: (SRC / "systemd" / tmr.name).read_text(encoding="utf-8")})
+    return install_job.start_units(host, tmr.name, AWAY_UNIT)
+
+
+def last_window_task(a, host, python, script):
+    """The trigger of the last window as a Windows task, or its removal."""
+    if a.remove:
+        return set_job_task(a, host, SP_TASK, python, script, False, "", f"task '{SP_TASK}' is deleted if it exists", f"task '{SP_TASK}' absent/deleted", run=run_cmd_sp_task)
+    trigger, wscript = sp_trigger(a), str(script).replace("/", "\\")
+    return set_job_task(a, host, SP_TASK, python, script, True, SP_TASK_RECORD_PS,
+                        f"'{SP_TASK}' (user task, every 5 minutes, no admin rights needed): {python} -I {wscript} {trigger}",
+                        f"'{SP_TASK}' (every 5 minutes; {trigger}: starts work only in a mode whose gate is open)",
+                        f"HOME is not the real profile folder: task scheduler not run (in a real install task '{SP_TASK}' checks the gate every 5 minutes).",
+                        run=lambda *args: run_cmd_sp_task(*args, trigger))
 
 
 SG_TASK_RECORD_PS = r"""
