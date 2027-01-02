@@ -1105,7 +1105,6 @@ def last_window_extra(a, python, claude, tag, script):
     """The `last-window` command, the 15-minute timer (Linux/systemd user timer, Windows per-user task) or their removal; macOS gets
     the command only. `script` is the last_window.py they run (the copy in ~/.claude/bin, or the clone's with --direct)."""
     home = Path.home()
-    ok = True
     wrapper = sp_wrapper(a, claude)
     if a.windows:
         target = f'"{posix(script)}"' if a.direct else '"%~dp0last_window.py"'

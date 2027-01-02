@@ -318,7 +318,7 @@
    "needs": []
   },
   "install_job": {
-   "version": "1.0.0",
+   "version": "1.0.1",
    "files": [
     "install_job.py",
     "tests/test_core_install_job.py"

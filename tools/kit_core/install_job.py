@@ -63,20 +63,25 @@ def start_units(host, unit, away, commands=None, more=""):
     return ok
 
 
+def _delete_unit(host, path, own_links):
+    if own_links and path.is_symlink() and not host.tag:
+        path.unlink()
+    else:
+        host.delete(path, host.tag)
+
+
 def remove_units(host, files, stop, links="", reload="found"):
     """Delete the unit `files`; when there is one, the calls `stop` run first. Returns True when there was one.
     `links`: "" a link counts when its target exists; "seen" it counts in any case; "own" the link itself is removed too, without a line.
     `reload`: load the units again when there was one ("found"), in any case ("always") or not at all ("")."""
     found = any(f.exists() or (links != "" and f.is_symlink()) for f in files)
+    again = {"always": True, "found": found, "": False}[reload]
     if host.live and found:
         for args in stop:
             host.systemctl(args)
     for f in files:
-        if links == "own" and f.is_symlink() and not host.tag:
-            f.unlink()
-        else:
-            host.delete(f, host.tag)
-    if host.live and (reload == "always" or (reload == "found" and found)):
+        _delete_unit(host, f, links == "own")
+    if host.live and again:
         host.systemctl(["daemon-reload"])
     return found
 
