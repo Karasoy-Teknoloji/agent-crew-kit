@@ -232,7 +232,7 @@
    ]
   },
   "local_process": {
-   "version": "1.0.2",
+   "version": "1.1.0",
    "files": [
     "local_process.py",
     "tests/test_core_local_process.py"
@@ -240,7 +240,7 @@
    "needs": []
   },
   "local_ws": {
-   "version": "1.0.1",
+   "version": "1.1.0",
    "files": [
     "local_ws.py",
     "tests/test_core_local_ws.py"
@@ -248,12 +248,14 @@
    "needs": []
   },
   "cdp_client": {
-   "version": "1.0.3",
+   "version": "1.1.0",
    "files": [
     "cdp_client.py",
     "tests/test_core_cdp_client.py"
    ],
-   "needs": []
+   "needs": [
+    "local_process"
+   ]
   }
  }
 }

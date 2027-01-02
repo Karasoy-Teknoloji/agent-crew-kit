@@ -176,6 +176,27 @@ class Pair(unittest.TestCase):
             connect.assert_called_once_with(("127.0.0.1", 5), timeout=7)
             s.close.assert_called_once_with()
 
+    def test_one_limit_is_not_extended_by_what_comes_in_between(self):
+        for kind in (ws.PING, ws.TEXT):
+            clock, c = [100.0], ws.Client.__new__(ws.Client)
+            c.s, c.buffer = mock.Mock(gettimeout=mock.Mock(return_value=5)), b""
+
+            def recv(n, clock=clock, kind=kind):
+                clock[0] += 2
+                return ws.frame(b"x", kind)
+            c.s.recv.side_effect = recv
+            with mock.patch.object(ws.time, "monotonic", lambda clock=clock: clock[0]), self.subTest(kind=kind):
+                with self.assertRaises(TimeoutError), c.one_limit():
+                    for _ in range(9):
+                        c.recv()
+                self.assertEqual(c.s.recv.call_count, 3)
+                self.assertEqual([x.args[0] for x in c.s.settimeout.call_args_list], [5, 3, 1, 5], "what is left each time, then the limit again")
+                self.assertIsNone(c.end)
+        c.s.gettimeout.return_value = None
+        c.s.recv.side_effect = [ws.frame(b"late")]
+        with c.one_limit():
+            self.assertEqual(c.recv(), "late", "without a limit there is no end")
+
     def test_the_socket_is_closed_when_a_call_fails(self):
         ok = b"HTTP/1.1 101 S\r\n\r\n"
         for recv, sendall in ((TimeoutError, None), ([b"HTTP/1.1 101", TimeoutError], None), ([ok], BrokenPipeError)):

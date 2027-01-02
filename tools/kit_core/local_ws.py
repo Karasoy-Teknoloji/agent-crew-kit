@@ -10,6 +10,7 @@ import hashlib
 import os
 import socket
 import struct
+import time
 
 GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"   # RFC 6455, section 1.3
 CONTINUED, TEXT, BINARY, CLOSE, PING, PONG = 0x0, 0x1, 0x2, 0x8, 0x9, 0xA
@@ -69,7 +70,9 @@ async def messages(reader, writer, masked_reply):
 
 
 class Client:
-    """A blocking connection to a WebSocket server on 127.0.0.1. `s` is the socket (settimeout for one long wait)."""
+    """A blocking connection to a WebSocket server on 127.0.0.1. `s` is the socket; its time limit holds for each wait (settimeout for a longer
+    one), inside one_limit() for all of them together."""
+    end = None
 
     def __init__(self, port, path, headers, timeout):
         self.s = socket.create_connection(("127.0.0.1", port), timeout=timeout)
@@ -98,12 +101,28 @@ class Client:
 
     def read(self, n):
         while len(self.buffer) < n:
+            if self.end is not None:
+                left = self.end - time.monotonic()
+                if left <= 0:
+                    raise TimeoutError("the time limit has passed")
+                self.s.settimeout(left)
             p = self.s.recv(65536)
             if not p:
                 raise self.lost()
             self.buffer += p
         v, self.buffer = self.buffer[:n], self.buffer[n:]
         return v
+
+    @contextlib.contextmanager
+    def one_limit(self):
+        """What is received inside ends at the socket's time limit, counted once: messages and pings in between do not extend it. TimeoutError."""
+        limit = self.s.gettimeout()
+        self.end = None if limit is None else time.monotonic() + limit
+        try:
+            yield
+        finally:
+            self.end = None
+            self.s.settimeout(limit)
 
     def send(self, text):
         self.s.sendall(frame(text.encode(), masked=True))
