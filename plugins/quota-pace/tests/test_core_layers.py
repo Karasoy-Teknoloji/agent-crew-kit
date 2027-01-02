@@ -917,6 +917,15 @@ class ShareValues(unittest.TestCase):
             self.attempt()
         self.assertEqual(path.read_bytes(), b"| 2026-12-19 | \xff |\n")
 
+    def test_a_person_whose_history_cannot_be_read_is_named_in_the_log(self):
+        folder = Path(self.root, *CS.REPORT_DIR.split("/"))
+        folder.mkdir(parents=True)
+        folder.joinpath("ali.md").write_text(RankingValues.ROW + "\n", encoding="utf-8")
+        folder.joinpath("veli.md").write_bytes(b"| 2026-12-19 | \xff |\n")
+        with mock.patch.object(CS, "write_log") as log:
+            self.assertEqual(list(CS.read_files(self.root, ["Ali", "Veli", "New"])), ["Ali"])
+        self.assertEqual([c.args[0] for c in log.call_args_list], ["warning: the history of Veli cannot be read: left out of the ranking"])
+
     def test_git_works_on_main_with_the_limits_and_the_log_of_the_plugin(self):
         self.assertEqual((CS.GIT.branch, CS.GIT.timeout, CS.GIT.clone_timeout, CS.GIT.failed), ("main", 120, 300, CS.command_error))
         with mock.patch.object(CS, "GIT_ENV", {"A": "b"}):

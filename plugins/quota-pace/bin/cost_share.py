@@ -781,13 +781,16 @@ def read_roles(clone=None):
 
 
 def read_files(clone, names):
-    """{name: [records]} of the files of the listed names only (a stray file nobody listed is ignored)."""
+    """{name: [records]} of the files of the listed names only (a stray file nobody listed is ignored). A file that is there but cannot be read leaves
+    its person out of the ranking; the log names that person."""
     out = {}
     for name in sorted(set(names)):
         path = os.path.join(clone, *REPORT_DIR.split("/"), file_name(name) + ".md")
         text = share_git.read_text(path)
         if text is not None:
             out[name] = file_lines(text)
+        elif os.path.exists(path):
+            write_log("warning: the history of %s cannot be read: left out of the ranking" % name)
     return out
 
 
