@@ -906,6 +906,18 @@ class InstallerSteps(unittest.TestCase):
             self.assertTrue(f.is_file())
             self.assertEqual((self.said(install_common.delete_file, f, ""), f.exists()), ((True, ["delete: " + shown]), False))
 
+    def test_old_dropins_of_the_cost_job_are_named_in_the_words_of_the_installer(self):
+        with tempfile.TemporaryDirectory(prefix="installer-steps-") as d, mock.patch.object(install_common, "STAMP", "2027-01-15"):
+            home = Path(d)
+            script, times = home / "script.conf", home / "times.conf"
+            script.write_text("ExecStart=%h/.claude/bin/cost.py", encoding="utf-8")
+            times.write_text("[Timer]\nOnCalendar=17:30", encoding="utf-8")
+            self.assertEqual(self.said(install_common.clean_old_dropin, home, home / ".claude", home, "[-WhatIf] "), (True, [
+                f"[-WhatIf] old leftover setting (drop-in) removed, the copy in ~/.claude/bin goes away anyway: {script.as_posix()} -> backup {script.as_posix()}.backup-2027-01-15"]))
+            self.assertEqual(self.said(install_common.clean_old_scheduler_dropin, home, ""), (True, [
+                f"old timer setting (drop-in) removed, it overrode the 2-hourly schedule: {times.as_posix()} -> backup {times.as_posix()}.backup-2027-01-15"]))
+            self.assertEqual(sorted(os.listdir(d)), ["script.conf", "times.conf.backup-2027-01-15"])
+
     def test_a_refused_call_is_shown_in_the_words_of_the_installer(self):
         refused = subprocess.CompletedProcess([], 3, "", "first\nlast\n")
         calls = {"systemctl --user x y": lambda: install_common.systemctl(["x", "y"]), "launchctl x y": lambda: install_common.launchctl(["x", "y"]),

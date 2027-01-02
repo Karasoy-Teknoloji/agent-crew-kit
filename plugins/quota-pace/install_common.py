@@ -110,7 +110,7 @@ CLONE = SRC.parent.parent
 sys.path.insert(0, str(CLONE / "tools"))   # tools/hidden.py: the one hidden-launch helper (python -I drops the script dir)
 from hidden_loader import hidden  # noqa: E402
 from kit_core import install_steps  # noqa: E402  (files, links, the calls to the scheduler; at the top: without it nothing is installed, not half of it)
-from kit_core.install_steps import create_link as _link_create, delete_link as _link_delete, is_link as _link_exists, unit_word as unit_q  # noqa: E402
+from kit_core.install_steps import create_link as _link_create, delete_link as _link_delete, env_lines, is_link as _link_exists, real_home, unit_word as unit_q  # noqa: E402
 import settings as team_layer  # noqa: E402  (tools/settings.py: the team layer, here its optional migration hook; `settings` names settings.json here)
 # the words of this installer in the lines of install_steps
 WORDS = {"same": "same", "backup": "backup", "write": "write", "delete": "delete", "error": "ERROR", "scheduler": "task scheduler", "exit": "exit"}
@@ -726,32 +726,6 @@ def run_check(cmd, stdin, label, timeout=60):
     return ok
 
 
-def real_home():
-    """The account's real home directory from the user database (Windows: the profile folder from the shell API, not
-    from USERPROFILE, so a scratch USERPROFILE is never taken for the real one); None when it cannot be determined."""
-    try:
-        import pwd
-        return Path(pwd.getpwuid(os.getuid()).pw_dir)
-    except Exception:
-        pass
-    if os.name == "nt":
-        try:
-            import ctypes
-            from ctypes import wintypes
-            # FOLDERID_Profile {5E6C858F-0E22-4760-9AFE-EA3317B67173}
-            class GUID(ctypes.Structure):
-                _fields_ = [("a", ctypes.c_ulong), ("b", ctypes.c_ushort), ("c", ctypes.c_ushort), ("d", ctypes.c_ubyte * 8)]
-            g = GUID(0x5E6C858F, 0x0E22, 0x4760, (ctypes.c_ubyte * 8)(0x9A, 0xFE, 0xEA, 0x33, 0x17, 0xB6, 0x71, 0x73))
-            ptr = ctypes.c_wchar_p()
-            if ctypes.windll.shell32.SHGetKnownFolderPath(ctypes.byref(g), 0, None, ctypes.byref(ptr)) == 0:
-                val = ptr.value
-                ctypes.windll.ole32.CoTaskMemFree(ptr)
-                return Path(val)
-        except Exception:
-            pass
-    return None
-
-
 TASK = "cost-daily"   # Windows Task Scheduler task name (the systemd unit is named UNIT)
 
 TASK_RECORD_PS = r"""
@@ -815,49 +789,16 @@ def delete_file(p, tag):
 
 
 def clean_old_dropin(dropin_dir, claude, home, tag):
-    """An old manual drop-in (`cost-daily.service.d/*.conf`) whose ExecStart runs a script under
-    ~/.claude/bin/ breaks once the direct-source install removes that copy. Back it up (.backup-<date>), remove it, and say so in one
-    line. Drop-ins that run anything else are left alone. Returns True when one was found (the caller does the daemon-reload)."""
-    kok = os.path.normpath(str(claude / "bin"))
-    found = False
-    for conf in sorted(dropin_dir.glob("*.conf")) if dropin_dir.is_dir() else []:
-        try:
-            lines = conf.read_text(encoding="utf-8", errors="replace").splitlines()
-        except OSError:
-            continue
-        paths = [t.strip('"\'') for l in lines if l.strip().startswith("ExecStart") and "=" in l for t in l.split("=", 1)[1].split()]
-        paths = [os.path.normpath(t.replace("%h", str(home)).replace("${HOME}", str(home)).replace("$HOME", str(home))
-                                   .replace("~", str(home), 1) if t.startswith(("~", "%h", "$")) else t) for t in paths]
-        if not any(y.startswith(kok + os.sep) for y in paths):
-            continue
-        bak = backup_name(conf)
-        say(f"{tag}old leftover setting (drop-in) removed, the copy in ~/.claude/bin goes away anyway: {posix(conf)} -> backup {posix(bak)}")
-        if not tag:
-            shutil.copy2(conf, bak)
-            conf.unlink()
-        found = True
-    return found
+    """An old manual drop-in (`cost-daily.service.d/*.conf`) whose ExecStart runs a script under ~/.claude/bin/ breaks once the direct-source
+    install removes that copy: backed up (.backup-<date>) and removed."""
+    return install_steps.clean_script_dropins(dropin_dir, claude / "bin", home, "old leftover setting (drop-in) removed, the copy in ~/.claude/bin goes away anyway",
+                                              tag, say, WORDS, backup_name)
 
 
 def clean_old_scheduler_dropin(dropin_dir, tag):
     """An old manual timer drop-in (`cost-daily.timer.d/*.conf`) that only re-sets OnCalendar= keeps the old daily time alive
-    over the 2-hourly schedule of the shipped timer (a drop-in wins). Back it up (.backup-<date>), remove it, say so in one line.
-    A drop-in with anything else in it is left alone. Returns True when one was removed (the caller does the daemon-reload)."""
-    found = False
-    for conf in sorted(dropin_dir.glob("*.conf")) if dropin_dir.is_dir() else []:
-        try:
-            lines = [l.strip() for l in conf.read_text(encoding="utf-8", errors="replace").splitlines() if l.strip() and not l.strip().startswith(("#", ";"))]
-        except OSError:
-            continue
-        if not any(l.startswith("OnCalendar") for l in lines) or any(l != "[Timer]" and not l.startswith("OnCalendar") for l in lines):
-            continue
-        bak = backup_name(conf)
-        say(f"{tag}old timer setting (drop-in) removed, it overrode the 2-hourly schedule: {posix(conf)} -> backup {posix(bak)}")
-        if not tag:
-            shutil.copy2(conf, bak)
-            conf.unlink()
-        found = True
-    return found
+    over the 2-hourly schedule of the shipped timer (a drop-in wins): backed up (.backup-<date>) and removed."""
+    return install_steps.clean_calendar_dropins(dropin_dir, "old timer setting (drop-in) removed, it overrode the 2-hourly schedule", tag, say, WORDS, backup_name)
 
 
 def systemctl(args):
@@ -1003,8 +944,7 @@ def launchctl(args, quiet=False):
 
 def macos_task(a, python, claude, script, home, tag):
     """The macOS daily job: a launchd user agent. Written under any HOME; launchctl is only called for the real home."""
-    real = real_home()
-    real_ = real is not None and home.resolve() == real.resolve()
+    real_ = install_steps.is_real_home(home, real_home())
     live = real_ and not a.whatif
     plist = home / "Library" / "LaunchAgents" / f"{LAUNCHD_LABEL}.plist"
     domain = f"gui/{os.getuid()}"
@@ -1051,8 +991,7 @@ def cost_extra(a, python, claude, tag, script):
     if a.windows:
         # per-user task, runs without any window (headless conhost, see tools/hidden.ps1), no admin rights; only for the account's REAL profile
         # (a scratch HOME never touches the real Task Scheduler, same rule as the systemd branch)
-        real = real_home()
-        real_ = real is not None and home.resolve() == real.resolve()
+        real_ = install_steps.is_real_home(home, real_home())
         exe = str(python)   # tools/hidden.ps1 (New-HiddenAction) wraps it in a headless conhost
         wscript = str(script).replace("/", "\\")
         shell = a.shell or "powershell"
@@ -1090,11 +1029,8 @@ def cost_extra(a, python, claude, tag, script):
                 f"(at most every 5 minutes while Claude Code is in use). Optional crontab line: 23 */2 * * * \"{python}\" \"{posix(script)}\" --save{' --share' if a.share else ''}")
         return ok
 
-    real = real_home()
-    real_ = real is not None and home.resolve() == real.resolve()
-    # XDG_CONFIG_HOME is honoured only for the real home: a test run with a scratch HOME must never reach the real unit directory
-    base = Path(os.environ.get("XDG_CONFIG_HOME") or home / ".config") if real_ else home / ".config"
-    udir = base / "systemd" / "user"
+    real_ = install_steps.is_real_home(home, real_home())
+    udir = install_steps.unit_folder(home, real_)
     svc, tmr = udir / f"{UNIT}.service", udir / f"{UNIT}.timer"
     live = real_ and not a.whatif
     if a.remove:
@@ -1157,11 +1093,6 @@ def sp_wrapper(a, claude):
     return claude / "bin" / "last-window.cmd" if a.windows else Path.home() / ".local" / "bin" / "last-window"
 
 
-def env_lines(key):
-    """systemd `Environment=` lines for the variables in `key` that the installing shell has set."""
-    return "".join('Environment="%s=%s"\n' % (k, os.environ[k].replace("%", "%%").replace('"', '\\"')) for k in key if os.environ.get(k))
-
-
 def sp_env():
     """Environment lines for the systemd unit, taken from the installing shell: a user timer does not see the login session's PATH or
     SSH agent. Only what the coordinator needs (claude, gh; git goes over https with the gh credential helper, see the template), plus the
@@ -1212,8 +1143,7 @@ def last_window_extra(a, python, claude, tag, script):
     else:
         generate_write(wrapper, body, tag, executable=True)
 
-    real = real_home()
-    real_ = real is not None and home.resolve() == real.resolve()
+    real_ = install_steps.is_real_home(home, real_home())
     if a.windows:
         exe = str(python)   # tools/hidden.ps1 (New-HiddenAction) wraps it in a headless conhost
         wscript = str(script).replace("/", "\\")
@@ -1242,8 +1172,7 @@ def last_window_extra(a, python, claude, tag, script):
         if not a.remove:
             say(f"{tag}no timer (Linux without systemd). Optional crontab line: */5 * * * * \"{python}\" -I \"{posix(script)}\" {sp_trigger(a)}")
         return ok
-    base = Path(os.environ.get("XDG_CONFIG_HOME") or home / ".config") if real_ else home / ".config"
-    udir = base / "systemd" / "user"
+    udir = install_steps.unit_folder(home, real_)
     svc, tmr = udir / f"{SP_UNIT}.service", udir / f"{SP_UNIT}.timer"
     live = real_ and not a.whatif
     if a.remove:
@@ -1336,9 +1265,7 @@ def sg_plist(python):
 
 def sg_unit_write(path, text, tag):
     """Write a unit file; a symlink left by `systemctl link` (into the clone) is replaced, never written through."""
-    if path.is_symlink() and not tag:
-        path.unlink()
-    return generate_write(path, text, tag)
+    return install_steps.write_unit(path, text, tag, generate_write)
 
 
 def slack_inbox_extra(a, python, claude, tag):
@@ -1348,8 +1275,7 @@ def slack_inbox_extra(a, python, claude, tag):
     home = Path.home()
     ok = True
     install = a.slack_inbox and not a.remove
-    real = real_home()
-    real_ = real is not None and home.resolve() == real.resolve()
+    real_ = install_steps.is_real_home(home, real_home())
     live = real_ and not a.whatif
     if install and not (SG_INBOX.is_file() and (SG_DIR / "systemd" / f"{SG_UNIT}.service").is_file()):
         say(f"{tag}ERROR: the slack-inbox files are not in this clone: {posix(SG_DIR)} (agent-crew-kit does not ship these tools: tools/slack-triage/ is the team's own add-on; README, Optional team add-ons)")
@@ -1377,8 +1303,7 @@ def slack_inbox_extra(a, python, claude, tag):
         if install:
             say(f"{tag}slack-inbox: no timer installed. Optional crontab line: */5 * * * * \"{python}\" -I \"{posix(SG_INBOX)}\" poll")
         return ok
-    base = Path(os.environ.get("XDG_CONFIG_HOME") or home / ".config") if real_ else home / ".config"
-    udir = base / "systemd" / "user"
+    udir = install_steps.unit_folder(home, real_)
     svc, tmr = udir / f"{SG_UNIT}.service", udir / f"{SG_UNIT}.timer"
     if not install:
         if live and (svc.exists() or svc.is_symlink() or tmr.exists() or tmr.is_symlink()):
@@ -1468,8 +1393,7 @@ def slack_triage_extra(a, python, tag):
     --remove removes the task/timer and keeps the config and the state."""
     home = Path.home()
     install = a.slack_triage and not a.remove
-    real = real_home()
-    real_ = real is not None and home.resolve() == real.resolve()
+    real_ = install_steps.is_real_home(home, real_home())
     live = real_ and not a.whatif
     if install and not (RUN_CMD_ST.is_file() and ST_TASK_PY.is_file()):
         say(f"{tag}ERROR: the slack-triage files are not in this clone: {posix(SG_DIR)} (agent-crew-kit does not ship these tools: tools/slack-triage/ is the team's own add-on; README, Optional team add-ons)")
@@ -1507,8 +1431,7 @@ def slack_triage_extra(a, python, tag):
         if install:
             say(f"{tag}slack-triage: no timer installed. Optional crontab line: */{cfg['INTERVAL_MIN']} * * * * bash \"{posix(RUN_CMD_ST)}\"")
         return True
-    base = Path(os.environ.get("XDG_CONFIG_HOME") or home / ".config") if real_ else home / ".config"
-    udir = base / "systemd" / "user"
+    udir = install_steps.unit_folder(home, real_)
     svc, tmr = udir / f"{ST_UNIT}.service", udir / f"{ST_UNIT}.timer"
     if not install:
         if live and (svc.exists() or svc.is_symlink() or tmr.exists() or tmr.is_symlink()):
@@ -1556,14 +1479,13 @@ def stale_extra(a, python, tag):
     rewritten to this clone's stale.py (use the source, no copy). --remove removes them. Linux only (no Windows/macOS scheduler)."""
     home = Path.home()
     install = a.stale and not a.remove
-    real = real_home()
-    real_ = real is not None and home.resolve() == real.resolve()
+    real_ = install_steps.is_real_home(home, real_home())
     live = real_ and not a.whatif
     if not (sys.platform.startswith("linux") and shutil.which("systemctl")):
         if install:
             say(f"{tag}stale: Linux systemd (agent-host) only; not installed on this machine.")
         return True
-    udir = (Path(os.environ.get("XDG_CONFIG_HOME") or home / ".config") if real_ else home / ".config") / "systemd" / "user"
+    udir = install_steps.unit_folder(home, real_)
     svc, tmr = udir / f"{STALE_UNIT}.service", udir / f"{STALE_UNIT}.timer"
     if not install:
         if live and (svc.exists() or svc.is_symlink() or tmr.exists() or tmr.is_symlink()):
@@ -1597,8 +1519,7 @@ def lost_extra(a, python, tag):
     crontab hint elsewhere; or its removal. Same real-home rule as the cost job: a scratch HOME never reaches the real scheduler."""
     home = Path.home()
     ok = True
-    real = real_home()
-    real_ = real is not None and home.resolve() == real.resolve()
+    real_ = install_steps.is_real_home(home, real_home())
     if a.windows:
         exe = str(python)   # tools/hidden.ps1 (New-HiddenAction) wraps it in a headless conhost
         wscript = str(LOST_ENTRY).replace("/", "\\")
@@ -1620,8 +1541,7 @@ def lost_extra(a, python, tag):
         if not a.remove:
             say(f"{tag}lost work: no timer installed. Optional crontab line: 30 17 * * * \"{python}\" -I \"{posix(LOST_ENTRY)}\"")
         return ok
-    base = Path(os.environ.get("XDG_CONFIG_HOME") or home / ".config") if real_ else home / ".config"
-    udir = base / "systemd" / "user"
+    udir = install_steps.unit_folder(home, real_)
     svc, tmr = udir / f"{LOST_UNIT}.service", udir / f"{LOST_UNIT}.timer"
     live = real_ and not a.whatif
     if a.remove:
