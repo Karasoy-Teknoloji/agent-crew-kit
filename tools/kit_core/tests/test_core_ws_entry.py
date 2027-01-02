@@ -79,6 +79,19 @@ class Request(unittest.TestCase):
             got, w = ask(head, **more)
             self.assertEqual((got, w.data, w.events), (None, b"", ["close"]), name)
 
+    def test_without_a_limit_the_head_has_ten_seconds(self):
+        async def go():
+            loop, w = asyncio.get_running_loop(), Writer()
+            real, ahead, seen = loop.time, [0], []
+            loop.time = lambda: real() + ahead[0]   # the clock of the loop is moved forward by hand
+            waiting = asyncio.create_task(we.request(asyncio.StreamReader(), w))
+            for seconds in (0, 9, 11):
+                ahead[0] = seconds
+                await asyncio.sleep(0.05)
+                seen.append((waiting.done(), w.events[:]))
+            return seen
+        self.assertEqual(asyncio.run(go()), [(False, []), (False, []), (True, ["close"])])
+
     def test_a_connection_that_died_is_closed_too(self):
         got, w = ask(b"GET / HTTP/1.1\r\n\r\n", writer=Writer(broken=True))
         self.assertEqual((got, w.closed), (None, True))
