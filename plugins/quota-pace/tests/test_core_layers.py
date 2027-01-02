@@ -885,6 +885,27 @@ class SessionLayer(unittest.TestCase):
         self.assertEqual([p for p in found if not os.path.samefile(os.path.dirname(p), os.path.join(claude, "bin", "kit_core"))], [])
 
 
+class QuotaValues(unittest.TestCase):
+    """The file, its greatest age and the word of the plugin reach kit_core/quota_reading.py."""
+    NOW = 1_800_000_000
+
+    def test_the_quota_cells_come_from_pace_json_while_it_is_fresh(self):
+        text = lambda t: time.strftime("%Y-%m-%d %H:%M", time.localtime(t))
+        pace = {"week_used": 40.4, "week_resets_at": self.NOW + 86400, "updated": self.NOW, "p50": 90, "mode": "TIGHT", "runout_at": None}
+        with tempfile.TemporaryDirectory(prefix="quota-values-") as d, mock.patch.object(cost, "CLAUDE", d):
+            Path(d, "pace.json").write_text(json.dumps(pace), encoding="utf-8")
+            for now in (self.NOW, self.NOW + 48 * 3600 - 86401):
+                self.assertEqual((CS.quota_info(now), CS.pace_extra(now), CS.end_at_extra(now)),
+                                 ((40, self.NOW + 86400), (90, text(self.NOW + 86400), "TIGHT"), ("enough", text(self.NOW))))
+            pace["week_resets_at"] = self.NOW + 5 * 86400
+            Path(d, "pace.json").write_text(json.dumps(pace), encoding="utf-8")
+            self.assertEqual([CS.weekly_quota(self.NOW + 48 * 3600 + s) for s in (0, 1)], [40, None])
+            with mock.patch.object(CS.time, "time", lambda: self.NOW + 60):
+                self.assertEqual(CS.weekly_quota(), 40)
+            stale = self.NOW + 48 * 3600 + 1
+            self.assertEqual((CS.pace_extra(stale), CS.end_at_extra(stale)), ((None, None, None), (None, None)))
+
+
 class ShareValues(unittest.TestCase):
     """The branch, limits, paths, messages and key names of the plugin reach kit_core/share_git.py and auto_share.py. The state files are on disk and the
     status line looks at the times of two of them."""

@@ -59,7 +59,7 @@ sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 from hidden_loader import hidden  # noqa: E402  (one hidden-launch helper)
 import settings  # noqa: E402  (the one config-key reader: env, ~/.config/claude-shared, <clone>/team-config)
 import runlog  # noqa: E402  (the rolling run log)
-from kit_core import auto_share, ranking, share_git  # noqa: E402  when to share; the arithmetic of the ranking and the daily row; the work clone and git
+from kit_core import auto_share, quota_reading, ranking, share_git  # noqa: E402  when to share; what pace.json says; the arithmetic of the ranking and the daily row; the work clone and git
 import time
 import types
 
@@ -157,68 +157,31 @@ def write_log(message):
 
 
 # ------------------------------------------------------------------ the numbers
+def _pace():
+    import cost
+    return quota_reading.read_pace(os.path.join(cost.CLAUDE, "pace.json"))
+
+
 def quota_info(now=None):
     """(weekly quota used %, epoch when that week resets) from pace.json (the status line's rate-limit data), or (None, None)
     when missing, stale or from a week that already reset."""
-    import cost
-    now = time.time() if now is None else now
-    try:
-        with open(os.path.join(cost.CLAUDE, "pace.json"), encoding="utf-8-sig") as f:
-            p = json.load(f)
-        used, upd, reset = p.get("week_used"), float(p.get("updated") or 0), float(p.get("week_resets_at") or 0)
-    except (OSError, ValueError, TypeError, AttributeError):
-        return None, None
-    if not isinstance(used, (int, float)) or isinstance(used, bool) or not 0 <= used <= 100:
-        return None, None
-    if now - upd > QUOTA_FRESHNESS or reset <= now or reset > now + 8 * 86400:
-        return None, None
-    return int(round(used)), reset
+    return quota_reading.week_of_pace(*_pace(), time.time() if now is None else now, QUOTA_FRESHNESS)
 
 
 def pace_extra(now=None):
     """(forecast median % at the target, local reset time 'YYYY-MM-DD HH:MM', pace mode) from pace.json; each None when unknown.
     Same freshness rule as quota_info: nothing is quoted from a stale file or a week that already reset."""
-    import cost
     quota, reset = quota_info(now)
     if quota is None:
         return None, None, None
-    try:
-        with open(os.path.join(cost.CLAUDE, "pace.json"), encoding="utf-8-sig") as f:
-            p = json.load(f)
-    except (OSError, ValueError):
-        p = {}
-    if not isinstance(p, dict):
-        p = {}
-    t, mode = p.get("p50"), p.get("mode")
-    t = int(round(t)) if isinstance(t, (int, float)) and not isinstance(t, bool) and 0 <= t <= 1000 else None
-    mode = mode if isinstance(mode, str) and MODE_RE.match(mode) else None
-    return t, time.strftime("%Y-%m-%d %H:%M", time.localtime(reset)), mode
+    median, mode = quota_reading.forecast(_pace()[0])
+    return median, quota_reading.minute(reset), mode
 
 
 def end_at_extra(now=None):
     """(run-out, forecast time) from pace.json as local 'YYYY-MM-DD HH:MM' strings; run-out is "enough" when the forecast says the
     limit lasts until the reset. (None, None) when unknown (stale file, no forecast, file from an older pace_forecast)."""
-    import cost
-    quota, _ = quota_info(now)
-    if quota is None:
-        return None, None
-    try:
-        with open(os.path.join(cost.CLAUDE, "pace.json"), encoding="utf-8-sig") as f:
-            p = json.load(f)
-        upd = float(p.get("updated") or 0)
-    except (OSError, ValueError, TypeError, AttributeError):
-        return None, None
-    if "runout_at" not in p or not upd:
-        return None, None
-    ra = p.get("runout_at")
-    fmt = "%Y-%m-%d %H:%M"
-    if isinstance(ra, (int, float)) and not isinstance(ra, bool) and ra > 0:
-        end_at = time.strftime(fmt, time.localtime(ra))
-    elif ra is None and isinstance(p.get("p50"), (int, float)):
-        end_at = ENOUGH
-    else:
-        return None, None
-    return end_at, time.strftime(fmt, time.localtime(upd))
+    return (None, None) if quota_info(now)[0] is None else quota_reading.run_out(*_pace(), ENOUGH)
 
 
 def end_at_text(b):
@@ -447,7 +410,6 @@ EVERY_COLUMN = INTERIM3_COLUMN + EXTRA4_COLUMN
 OLD_TITLES = (COLUMNS, INTERIM_COLUMN, INTERIM2_COLUMN, INTERIM3_COLUMN)
 ENOUGH = "enough"
 SLACK_STATUSES = ("open", "error", "closed", "missing")   # running | running but the last poll failed (e.g. token expired) | installed, switched off | not installed
-MODE_RE = ranking.MODE
 DAY_NAMES = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
 # The field names of a record (rows and ranking), for kit_core/ranking.py
 NAMES = types.SimpleNamespace(
