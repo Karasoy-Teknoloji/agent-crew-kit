@@ -278,6 +278,14 @@
     "local_ws"
    ]
   },
+  "page_address": {
+   "version": "1.0.0",
+   "files": [
+    "page_address.py",
+    "tests/test_core_page_address.py"
+   ],
+   "needs": []
+  },
   "share_git": {
    "version": "1.1.2",
    "files": [
