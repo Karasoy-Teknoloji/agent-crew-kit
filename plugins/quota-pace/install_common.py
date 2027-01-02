@@ -1339,41 +1339,27 @@ def stale_extra(a, python, tag):
     """Daily stale-branch cleanup + report (tools/slack-triage/stale.py) as a systemd user timer on an always-on Linux host (agent-host),
     Mon-Fri 09:30 Europe/Istanbul, Persistent so a missed run catches up. The units live in tools/slack-triage/systemd/; ExecStart is
     rewritten to this clone's stale.py (use the source, no copy). --remove removes them. Linux only (no Windows/macOS scheduler)."""
-    home = Path.home()
+    host = job_host(a, Path.home(), tag)
     install = a.stale and not a.remove
-    real_ = install_steps.is_real_home(home, real_home())
-    live = real_ and not a.whatif
-    if not (sys.platform.startswith("linux") and shutil.which("systemctl")):
+    if not install_job.has_systemd():
         if install:
             say(f"{tag}stale: Linux systemd (agent-host) only; not installed on this machine.")
         return True
-    udir = install_steps.unit_folder(home, real_)
-    svc, tmr = udir / f"{STALE_UNIT}.service", udir / f"{STALE_UNIT}.timer"
+    svc, tmr = unit_files(host, STALE_UNIT)
     if not install:
-        if live and (svc.exists() or svc.is_symlink() or tmr.exists() or tmr.is_symlink()):
-            systemctl(["disable", "--now", f"{STALE_UNIT}.timer"])
-        for f in (svc, tmr):
-            delete_file(f, tag)
-        if live and (svc.exists() or tmr.exists()):
-            systemctl(["daemon-reload"])
+        install_job.remove_units(host, (svc, tmr), [["disable", "--now", tmr.name]], links="seen", reload="")
         return True
     source = SG_DIR / "systemd"
-    if not (source / f"{STALE_UNIT}.service").is_file():
+    if not (source / svc.name).is_file():
         say(f"{tag}ERROR: the stale units are not in this clone: {posix(source)} (agent-crew-kit does not ship these tools: tools/slack-triage/ is the team's own add-on; README, Optional team add-ons)")
         return False
-    stale_py = SG_DIR / "stale.py"
-    vault_py = CLONE / "tools" / "vault_cli.py"
+    python_, vault_py, stale_py = unit_q(str(python)), unit_q(posix(CLONE / "tools" / "vault_cli.py")), unit_q(posix(SG_DIR / "stale.py"))
     # GitHub identity: explicit Vault token (GH_TOKEN via vault_cli.py run, never printed), not the host's ambient `gh` login.
-    svc_text = re.sub(r"(?m)^ExecStart=.*$", lambda m: f"ExecStart={unit_q(str(python))} -X utf8 -I {unit_q(posix(vault_py))} run --env GH_TOKEN={STALE_GH_VAULT} -- {unit_q(str(python))} -X utf8 -I {unit_q(posix(stale_py))} runlog %h/.local/state/slack-triage %h/.local/state/slack-triage.log",
-                      (source / f"{STALE_UNIT}.service").read_text(encoding="utf-8"))
-    sg_unit_write(svc, svc_text, tag)
-    sg_unit_write(tmr, (source / f"{STALE_UNIT}.timer").read_text(encoding="utf-8"), tag)
-    if a.whatif:
-        return True
-    if live:
-        return systemctl(["daemon-reload"]) & systemctl(["enable", "--now", f"{STALE_UNIT}.timer"])
-    say(f"  HOME is not the real home folder: systemctl not run. In a real install: systemctl --user daemon-reload && systemctl --user enable --now {STALE_UNIT}.timer")
-    return True
+    svc_text = install_job.unit_with_command((source / svc.name).read_text(encoding="utf-8"),
+                                             f"{python_} -X utf8 -I {vault_py} run --env GH_TOKEN={STALE_GH_VAULT} -- {python_} -X utf8 -I {stale_py} "
+                                             "runlog %h/.local/state/slack-triage %h/.local/state/slack-triage.log")
+    install_job.write_units(host, {svc: svc_text, tmr: (source / tmr.name).read_text(encoding="utf-8")}, sg_unit_write)
+    return install_job.start_units(host, tmr.name, AWAY_UNIT)
 
 
 def lost_extra(a, python, tag):
