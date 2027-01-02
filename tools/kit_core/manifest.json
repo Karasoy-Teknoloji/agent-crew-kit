@@ -240,7 +240,7 @@
    "needs": []
   },
   "local_ws": {
-   "version": "1.2.0",
+   "version": "1.2.1",
    "files": [
     "local_ws.py",
     "tests/test_core_local_ws.py"
@@ -250,7 +250,7 @@
    ]
   },
   "cdp_client": {
-   "version": "3.0.0",
+   "version": "3.0.1",
    "files": [
     "cdp_client.py",
     "tests/test_core_cdp_client.py"
