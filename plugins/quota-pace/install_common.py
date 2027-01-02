@@ -1260,14 +1260,9 @@ ST_UNIT = "slack-triage"                       # systemd user unit (install.sh -
 RUN_CMD_ST = SG_DIR / "run_cmd.sh"
 ST_TASK_PY = SG_DIR / "task.py"
 
-ST_TASK_RECORD_PS = r"""
-$ErrorActionPreference = 'Stop'
-. ([scriptblock]::Create((Get-Content -Raw -LiteralPath $env:INSTALL_HIDDEN_PS1)))   # tools/hidden.ps1: the one hidden-task registration (read as text: works under any execution policy)
-$t = New-ScheduledTaskTrigger -Once -At ((Get-Date).Date) -RepetitionInterval (New-TimeSpan -Minutes ([int]$env:INSTALL_ST_MINUTES)) -RepetitionDuration (New-TimeSpan -Days 3650)
-$s = New-ScheduledTaskSettingsSet -StartWhenAvailable -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -MultipleInstances IgnoreNew -ExecutionTimeLimit (New-TimeSpan -Minutes 50)
-$s.Priority = 8
-Register-HiddenTask -Name $env:INSTALL_TASK_NAME -Exe $env:INSTALL_TASK_EXE -Argument ($env:INSTALL_TASK_ON + ' "' + $env:INSTALL_TASK_SCRIPT + '"') -Trigger $t -Settings $s -Description 'Slack/mail request triage (claude-shared slack-triage: a cheap window check every few minutes, the real work only when it is this machine''s turn)'
-"""
+ST_TASK_RECORD_PS = install_job.task_text(
+    TASK_NAMES, install_job.every("-Minutes ([int]$env:INSTALL_ST_MINUTES)", "((Get-Date).Date)"), "-Minutes 50",
+    "Slack/mail request triage (claude-shared slack-triage: a cheap window check every few minutes, the real work only when it is this machine's turn)", priority="8")
 
 
 def st_setting(conf):
@@ -1293,8 +1288,7 @@ def slack_triage_extra(a, python, tag):
     --remove removes the task/timer and keeps the config and the state."""
     home = Path.home()
     install = a.slack_triage and not a.remove
-    real_ = install_steps.is_real_home(home, real_home())
-    live = real_ and not a.whatif
+    host = job_host(a, home, tag)
     if install and not (RUN_CMD_ST.is_file() and ST_TASK_PY.is_file()):
         say(f"{tag}ERROR: the slack-triage files are not in this clone: {posix(SG_DIR)} (agent-crew-kit does not ship these tools: tools/slack-triage/ is the team's own add-on; README, Optional team add-ons)")
         return False
@@ -1306,58 +1300,26 @@ def slack_triage_extra(a, python, tag):
             conf.write_bytes((SG_DIR / "config.example").read_bytes())
     cfg = st_setting(conf)
     if a.windows:
-        exe = str(python)   # tools/hidden.ps1 (New-HiddenAction) wraps it in a headless conhost
-        wscript = str(ST_TASK_PY).replace("/", "\\")
-        shell = a.shell or "powershell"
-        if not real_:
-            say(f"{tag}HOME is not the real profile folder: task '{ST_TASK}' left alone.")
-            return True
         if not install:
-            if a.whatif:
-                say(f"{tag}task scheduler: task '{ST_TASK}' is deleted if it exists")
-                return True
-            ok = run_cmd_task(shell, TASK_DELETE_PS, exe, wscript, name=ST_TASK)
-            say(f"  task scheduler: task '{ST_TASK}' absent/deleted (settings and state files are kept)")
-            return ok
-        text_ = f"'{ST_TASK}' (every {cfg['INTERVAL_MIN']} minutes, task.py waits a random delay of up to {cfg['INTERVAL_MAX'] - cfg['INTERVAL_MIN']} minutes): {exe} -I {wscript}"
-        if a.whatif:
-            say(f"{tag}task scheduler: {text_}")
-            return True
-        if run_cmd_task(shell, ST_TASK_RECORD_PS, exe, wscript, name=ST_TASK, extra_env={"INSTALL_ST_MINUTES": str(cfg["INTERVAL_MIN"])}):
-            say(f"  [OK] task scheduler: {text_}")
-            return True
-        return False
-    if not (sys.platform.startswith("linux") and shutil.which("systemctl")):
+            return set_job_task(a, host, ST_TASK, python, ST_TASK_PY, False, "", f"task '{ST_TASK}' is deleted if it exists",
+                                f"task '{ST_TASK}' absent/deleted (settings and state files are kept)")
+        wscript = str(ST_TASK_PY).replace("/", "\\")
+        text_ = f"'{ST_TASK}' (every {cfg['INTERVAL_MIN']} minutes, task.py waits a random delay of up to {cfg['INTERVAL_MAX'] - cfg['INTERVAL_MIN']} minutes): {python} -I {wscript}"
+        return set_job_task(a, host, ST_TASK, python, ST_TASK_PY, True, ST_TASK_RECORD_PS, text_, text_, extra_env={"INSTALL_ST_MINUTES": str(cfg["INTERVAL_MIN"])})
+    if not install_job.has_systemd():
         if install:
             say(f"{tag}slack-triage: no timer installed. Optional crontab line: */{cfg['INTERVAL_MIN']} * * * * bash \"{posix(RUN_CMD_ST)}\"")
         return True
-    udir = install_steps.unit_folder(home, real_)
-    svc, tmr = udir / f"{ST_UNIT}.service", udir / f"{ST_UNIT}.timer"
+    svc, tmr = unit_files(host, ST_UNIT)
     if not install:
-        if live and (svc.exists() or svc.is_symlink() or tmr.exists() or tmr.is_symlink()):
-            systemctl(["disable", "--now", f"{ST_UNIT}.timer"])
-        for f in (svc, tmr):
-            if f.is_symlink() and not tag:
-                f.unlink()
-            else:
-                delete_file(f, tag)
-        if live:
-            systemctl(["daemon-reload"])
+        install_job.remove_units(host, (svc, tmr), [["disable", "--now", tmr.name]], links="own", reload="always")
         return True
-    svc_text = re.sub(r"(?m)^ExecStart=.*$", lambda m: f"ExecStart=/bin/bash {unit_q(posix(RUN_CMD_ST))}",
-                      (SG_DIR / "systemd" / f"{ST_UNIT}.service").read_text(encoding="utf-8"))
-    tmr_text = (SG_DIR / "systemd" / f"{ST_UNIT}.timer").read_text(encoding="utf-8")
+    svc_text = install_job.unit_with_command((SG_DIR / "systemd" / svc.name).read_text(encoding="utf-8"), f"/bin/bash {unit_q(posix(RUN_CMD_ST))}")
+    tmr_text = (SG_DIR / "systemd" / tmr.name).read_text(encoding="utf-8")
     tmr_text = re.sub(r"(?m)^OnUnitActiveSec=.*$", f"OnUnitActiveSec={cfg['INTERVAL_MIN']}min", tmr_text)
     tmr_text = re.sub(r"(?m)^RandomizedDelaySec=.*$", f"RandomizedDelaySec={cfg['INTERVAL_MAX'] - cfg['INTERVAL_MIN']}min", tmr_text)
-    sg_unit_write(svc, svc_text, tag)
-    sg_unit_write(tmr, tmr_text, tag)
-    if a.whatif:
-        return True
-    if live:
-        return systemctl(["daemon-reload"]) & systemctl(["enable", "--now", f"{ST_UNIT}.timer"])
-    say("  HOME is not the real home folder: systemctl not run. In a real install: "
-        f"systemctl --user daemon-reload && systemctl --user enable --now {ST_UNIT}.timer")
-    return True
+    install_job.write_units(host, {svc: svc_text, tmr: tmr_text}, sg_unit_write)
+    return install_job.start_units(host, tmr.name, AWAY_UNIT)
 
 
 STALE_GH_VAULT = os.environ.get("STALE_GH_VAULT", "")   # config key: Vault path of the GitHub token for the stale-branch job, e.g. kv/<team>/github#token
