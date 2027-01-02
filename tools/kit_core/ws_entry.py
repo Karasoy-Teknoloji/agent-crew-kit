@@ -69,13 +69,14 @@ async def prove(reader, writer, key, words=WORDS, wrong=lambda: None, limit=10):
     messages = local_ws.messages(reader, writer, False)
     try:
         m = json.loads(await asyncio.wait_for(messages.__anext__(), limit))
-        if m.get(kind) != words["proof"] or not isinstance(m.get("nonce"), str) or len(m["nonce"]) < SHORTEST_NONCE \
+        if not isinstance(m, dict) or m.get(kind) != words["proof"] or not isinstance(m.get("nonce"), str) or len(m["nonce"]) < SHORTEST_NONCE \
                 or not hmac.compare_digest(str(m.get(words["proof"], "")), proof(key, words["client"], nonce)):
             wrong()
             writer.close()
             return None
         send({kind: words["accepted"], words["proof"]: proof(key, words["server"], m["nonce"])})
-        if json.loads(await asyncio.wait_for(messages.__anext__(), limit)).get(kind) != words["ready"]:
+        last = json.loads(await asyncio.wait_for(messages.__anext__(), limit))
+        if not isinstance(last, dict) or last.get(kind) != words["ready"]:
             writer.close()
             return None
     except (asyncio.TimeoutError, StopAsyncIteration, asyncio.IncompleteReadError, OSError, ValueError, ConnectionError):

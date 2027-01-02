@@ -166,6 +166,14 @@ class Prove(unittest.TestCase):
             result, w, wrong = handshake(answer, READY)
             self.assertEqual((result, wrong, w.closed, len(w.messages())), (None, [False], True, 1), name)
 
+    def test_an_answer_that_is_no_object(self):
+        for value in ([], ["type"], 5, 1.5, "proof", True, None):
+            message = local_ws.frame(json.dumps(value).encode(), masked=True)
+            for before, want in (((), [False]), ((good(),), [])):
+                with self.subTest(value=value, answer=len(before) + 1):
+                    result, w, wrong = handshake(*before, message)
+                    self.assertEqual((result, wrong, w.closed, len(w.messages())), (None, want, True, len(before) + 1))
+
     def test_a_client_that_leaves_or_says_nothing(self):
         bye = local_ws.frame(b"", local_ws.CLOSE, masked=True)
         for n, before in ((1, ()), (2, (good(),))):
