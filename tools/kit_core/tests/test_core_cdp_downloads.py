@@ -116,7 +116,32 @@ class Downloads(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(c.names(), ["WillBegin", "inProgress"])
         await self.until(lambda: len(c.heard) == 3)
         self.assertEqual(c.heard[2], ("Progress", {"guid": "g-1", "totalBytes": 0, "receivedBytes": 0, "state": "completed"}), "the first end holds")
+        self.d.saved(["A1"], "g-1", "completed")   # the helper reports the end and names no file
         self.assertEqual(self.lines, [], "nothing is known to be saved")
+
+    async def test_the_path_is_waited_for_as_long_as_the_side_says(self):
+        loop = asyncio.get_running_loop()
+        real, ahead = loop.time, [0]
+        loop.time = lambda: real() + ahead[0]   # the clock of the loop is moved forward by hand
+        loop.slow_callback_duration = 3600   # or the debug mode takes such a move for a callback that hangs
+        self.d.wait = 1000
+        c = self.client()
+        self.begin()
+        self.d.page_event("A1", PROGRESS, {"guid": "g-1", "state": "completed"})
+        for seconds in (0, 900):
+            ahead[0] = seconds
+            await asyncio.sleep(0.01)
+            self.assertEqual(c.names(), ["WillBegin", "inProgress"], seconds)
+        ahead[0] = 1001
+        await self.until(lambda: len(c.heard) == 3)
+        self.assertEqual(c.names()[2], "completed")
+
+    async def test_a_canceled_download_names_no_file(self):
+        c = self.client(behavior="allow", folder=os.path.join(self.folder, "new"))
+        self.d.saved(["A1"], "g-1", "canceled", path=self.file)
+        await self.until(lambda: len(c.heard) == 2)
+        self.assertEqual(c.heard[1], ("Progress", {"guid": "g-1", "totalBytes": 0, "receivedBytes": 0, "state": "canceled"}))
+        self.assertFalse(os.path.exists(os.path.join(self.folder, "new")), "and nothing is copied")
 
     async def test_the_copy_for_a_client(self):
         named, like, plain = (self.client(behavior=b, folder=os.path.join(self.folder, b, "new")) for b in ("allowAndName", "allow", "default"))

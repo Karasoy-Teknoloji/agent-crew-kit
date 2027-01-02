@@ -261,7 +261,7 @@
     ]
    },
   "cdp_downloads": {
-   "version": "1.0.0",
+   "version": "1.0.1",
    "files": [
     "cdp_downloads.py",
     "tests/test_core_cdp_downloads.py"
