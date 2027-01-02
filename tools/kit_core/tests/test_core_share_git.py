@@ -144,6 +144,27 @@ class Share(Folder):
         self.assertEqual(sorted(os.listdir(self.clone)), [".git", "other.txt", "r"])
         self.assertEqual((os.listdir(os.path.join(self.clone, "r")), git(self.clone, "status", "--porcelain"), self.failed), (["a.md"], "", []))
 
+    def test_a_repo_named_in_the_environment_is_left_alone(self):
+        other = self.path("other")
+        git(self.d, "clone", "-q", self.remote, other)
+        SG.write_text(os.path.join(other, "r", "a.md"), "unsaved work\n")
+        SG.write_text(os.path.join(other, "new.txt"), "x\n")
+        before = (git(other, "rev-parse", "HEAD"), git(other, "status", "--porcelain"))
+        dot_git = os.path.join(other, ".git")
+        place = {"GIT_DIR": dot_git, "GIT_WORK_TREE": other}
+        more = {"GIT_COMMON_DIR": dot_git, "GIT_INDEX_FILE": os.path.join(dot_git, "index"), "GIT_OBJECT_DIRECTORY": os.path.join(dot_git, "objects"),
+                "GIT_NAMESPACE": "n", "GIT_PREFIX": "r/"}
+        self.tool().prepare(self.clone, self.remote)
+        for named, clone in ((place, self.clone), ({**place, **more}, self.clone), ({**place, **more}, self.path("new", "second"))):
+            t = self.tool({**NAMED, **named})
+            t.prepare(clone, self.remote)
+            self.assertEqual((git(other, "rev-parse", "HEAD"), git(other, "status", "--porcelain")), before)
+        SG.write_text(os.path.join(self.clone, "r", "b.md"), "x\n")
+        self.assertTrue(t.publish(self.clone, "r", "m", "N", "n@example.invalid"))
+        self.assertEqual(Path(t.read(self.clone, "rev-parse", "--show-toplevel")).resolve(), Path(self.clone).resolve())
+        self.assertEqual((git(other, "rev-parse", "HEAD"), git(other, "status", "--porcelain"), self.failed), (*before, []))
+        self.assertEqual(git(self.remote, "show", "--name-only", "--format=", "main"), "r/b.md")
+
     def test_only_the_folder_is_published_and_nothing_new_is_no_commit(self):
         t = self.tool()
         t.prepare(self.clone, self.remote)

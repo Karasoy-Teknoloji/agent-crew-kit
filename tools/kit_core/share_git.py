@@ -6,7 +6,8 @@ because somebody else was faster needs no merge: retry() runs the whole attempt 
 
 Git(...) runs git in two ways. run() is for the job's own clone: no hooks, but the credential helpers stay on for the push. read() is for clones
 somebody else owns: none of their settings can start a program, and git takes no lock there. Both have a time limit, never ask for a password,
-and report a failure to `failed(name, code, output)`: name is the program and its first argument only, because a remote URL can hold a password.
+work on the clone they are given whatever repo the environment names (OTHER_REPO), and report a failure to `failed(name, code, output)`: name is the
+program and its first argument only, because a remote URL can hold a password.
 
 Values a side passes: the environment (a function; quiet_environment() is the usual one) and `failed`, the branch and the time limits, every path
 and remote, the message of a commit and the name and address it gets on a machine without a git identity, and the files that are no work (noise()).
@@ -26,6 +27,10 @@ SAFE = ("-c", "core.fsmonitor=false", "-c", "core.hooksPath=" + os.devnull, "-c"
         "-c", "protocol.file.allow=user", "-c", "gc.auto=0", "-c", "maintenance.auto=false", "-c", "fetch.fsckObjects=false")
 OWN = ("-c", "core.hooksPath=" + os.devnull, "-c", "core.fsmonitor=false", "-c", "gc.auto=0")
 NO_FAILURE = (("config",), ("rev-parse",), ("diff",))   # exit code 1 of these is an answer: key not set, no such commit, there is a difference
+# What git itself calls local to one repo (git rev-parse --local-env-vars) and the namespace: set by a hook or a script around the job, they beat -C.
+# GIT_CONFIG_PARAMETERS and GIT_CONFIG_COUNT stay: they hold settings such as the sign-in and name no repo.
+OTHER_REPO = {"GIT_DIR", "GIT_WORK_TREE", "GIT_IMPLICIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+              "GIT_NAMESPACE", "GIT_PREFIX", "GIT_CONFIG", "GIT_GRAFT_FILE", "GIT_SHALLOW_FILE", "GIT_NO_REPLACE_OBJECTS", "GIT_REPLACE_REF_BASE"}
 REFS = ("origin/dev", "origin/main", "origin/master")   # where finished work is: the first one a clone has
 SKIPPED_FOLDERS = {"node_modules", "bin", "obj", "venv", "__pycache__"}
 
@@ -158,9 +163,10 @@ class Git:
 
     def _start(self, name, args, timeout):
         """(finished process, ""), or (None, kind of error) when git did not start or was not done in time; that is reported here."""
+        env = {k: v for k, v in self.environment().items() if k.upper() not in OTHER_REPO}
         try:
             return hidden.run(["git", *args], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout,
-                              env=self.environment(), stdin=subprocess.DEVNULL), ""
+                              env=env, stdin=subprocess.DEVNULL), ""
         except (subprocess.TimeoutExpired, OSError) as e:
             self.failed(name, type(e).__name__, "")
             return None, type(e).__name__
