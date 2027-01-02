@@ -260,6 +260,16 @@
     "local_ws"
     ]
    },
+  "ws_entry": {
+   "version": "1.0.0",
+   "files": [
+    "ws_entry.py",
+    "tests/test_core_ws_entry.py"
+   ],
+   "needs": [
+    "local_ws"
+   ]
+  },
   "share_git": {
    "version": "1.1.2",
    "files": [
