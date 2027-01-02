@@ -26,6 +26,7 @@ SAFE = ("-c", "core.fsmonitor=false", "-c", "core.hooksPath=" + os.devnull, "-c"
         "-c", "core.editor=true", "-c", "diff.external=", "-c", "credential.helper=", "-c", "protocol.ext.allow=never",
         "-c", "protocol.file.allow=user", "-c", "gc.auto=0", "-c", "maintenance.auto=false", "-c", "fetch.fsckObjects=false")
 OWN = ("-c", "core.hooksPath=" + os.devnull, "-c", "core.fsmonitor=false", "-c", "gc.auto=0")
+PORTS = {"https": "443", "http": "80", "ssh": "22", "git": "9418"}   # the ones an address need not name
 NO_FAILURE = (("config",), ("rev-parse",), ("diff",))   # exit code 1 of these is an answer: key not set, no such commit, there is a difference
 # What git itself calls local to one repo (git rev-parse --local-env-vars) and the namespace: set by a hook or a script around the job, they beat -C.
 # GIT_CONFIG_PARAMETERS and GIT_CONFIG_COUNT stay: they hold settings such as the sign-in and name no repo.
@@ -41,11 +42,13 @@ def quiet_environment():
 
 
 def _repo(address):
-    """What is the same in all addresses of one repo: no protocol, sign-in, port, capitals, ".git" or last slash; of a local one the real path."""
+    """What is the same in all addresses of one repo: no protocol, usual port of it, sign-in, capitals, ".git" or last slash; of a local
+    one the real path."""
     address = re.sub(r"(\.git)?/*$", "", address.strip().replace("\\", "/"))
-    m = re.match(r"(?:\w[\w+.-]+://(?:[^@/]*@)?([^/:]+)(?::\d+)?/|(?:[^@/]*@)?([^/:]{2,}):)(.*)", address)   # {2,}: C:/x is a local path
+    m = re.match(r"(?:(\w[\w+.-]+)://(?:[^@/]*@)?([^/:]+)(?::(\d+))?/|(?:[^@/]*@)?([^/:]{2,}):)(.*)", address)   # {2,}: C:/x is a local path
     if m and not address.startswith("file:"):
-        return ((m[1] or m[2]) + "/" + m[3].strip("/")).lower()
+        port = "" if m[3] in (None, PORTS.get((m[1] or "").lower())) else ":" + m[3]
+        return ((m[2] or m[4]) + port + "/" + m[5].strip("/")).lower()
     return os.path.normcase(os.path.realpath(re.sub(r"^file://(?:/(?=[A-Za-z]:))?", "", address)))
 
 
