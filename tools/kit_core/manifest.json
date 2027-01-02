@@ -260,6 +260,14 @@
     "local_ws"
     ]
    },
+  "cdp_downloads": {
+   "version": "1.0.0",
+   "files": [
+    "cdp_downloads.py",
+    "tests/test_core_cdp_downloads.py"
+   ],
+   "needs": []
+  },
   "ws_entry": {
    "version": "1.0.0",
    "files": [
