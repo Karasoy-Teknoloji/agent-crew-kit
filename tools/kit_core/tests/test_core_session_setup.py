@@ -165,6 +165,8 @@ class Contexts(Base):
         self.created(3)
         self.send("a", "Runtime.disable")
         self.assertEqual(self.s.contexts, {})
+        self.send("a", "Runtime.disable")   # once more, with nothing there
+        self.assertEqual(self.s.contexts, {})
 
     async def test_an_event_without_a_context(self):
         self.s.page_event(1, CREATED, {})
@@ -233,7 +235,10 @@ class Move(Base):
 
         def ends():
             self.sessions.clear()
-        for change in (joins, a_second_one, ends):
+
+        def records():
+            self.recorded.add(1)
+        for change in (joins, a_second_one, ends, records):
             with self.subTest(change=change.__name__):
                 self.sessions.clear()
                 self.sessions.update(a=1, a2=1)

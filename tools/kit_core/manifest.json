@@ -295,7 +295,7 @@
    "needs": []
   },
   "session_setup": {
-   "version": "1.0.0",
+   "version": "1.0.1",
    "files": [
     "session_setup.py",
     "tests/test_core_session_setup.py"
