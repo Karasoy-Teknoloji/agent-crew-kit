@@ -230,6 +230,22 @@
    "needs": [
     "run_state"
    ]
+  },
+  "local_process": {
+   "version": "1.0.2",
+   "files": [
+    "local_process.py",
+    "tests/test_core_local_process.py"
+   ],
+   "needs": []
+  },
+  "local_ws": {
+   "version": "1.0.1",
+   "files": [
+    "local_ws.py",
+    "tests/test_core_local_ws.py"
+   ],
+   "needs": []
   }
  }
 }
