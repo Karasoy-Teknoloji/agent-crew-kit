@@ -115,13 +115,14 @@ class Client:
 
     @contextlib.contextmanager
     def one_limit(self):
-        """What is received inside ends at the socket's time limit, counted once: messages and pings in between do not extend it. TimeoutError."""
-        limit = self.s.gettimeout()
-        self.end = None if limit is None else time.monotonic() + limit
+        """What is received inside ends at the socket's time limit, counted once: messages and pings in between do not extend it. One inside another:
+        the earlier end holds, and the outer one is there again afterwards. TimeoutError."""
+        limit, outer = self.s.gettimeout(), self.end
+        self.end = min((x for x in (outer, None if limit is None else time.monotonic() + limit) if x is not None), default=None)
         try:
             yield
         finally:
-            self.end = None
+            self.end = outer
             self.s.settimeout(limit)
 
     def send(self, text):

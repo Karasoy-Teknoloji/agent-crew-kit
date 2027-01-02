@@ -197,6 +197,31 @@ class Pair(unittest.TestCase):
         with c.one_limit():
             self.assertEqual(c.recv(), "late", "without a limit there is no end")
 
+    def test_a_limit_inside_another_one_leaves_the_outer_end(self):
+        clock, limit, c = [100.0], [5], ws.Client.__new__(ws.Client)
+        c.s, c.buffer = mock.Mock(gettimeout=lambda: limit[0], settimeout=lambda v: limit.__setitem__(0, v)), b""
+
+        def recv(n):
+            clock[0] += 2
+            return ws.frame(b"x")
+        c.s.recv.side_effect = recv
+        with mock.patch.object(ws.time, "monotonic", lambda: clock[0]):
+            with self.assertRaises(TimeoutError), c.one_limit():
+                for _ in range(9):
+                    with c.one_limit():
+                        self.assertEqual(c.end, 105, "the outer end is the earlier one")
+                        c.recv()
+                    self.assertEqual(c.end, 105)
+            self.assertEqual((c.s.recv.call_count, c.end, limit[0]), (3, None, 5))
+            with c.one_limit():
+                c.s.settimeout(1)
+                with c.one_limit():
+                    self.assertEqual(c.end, clock[0] + 1, "the inner end is the earlier one")
+                self.assertEqual(c.end, clock[0] + 5)
+            limit[0] = None
+            with c.one_limit(), c.one_limit():
+                self.assertIsNone(c.end)
+
     def test_the_socket_is_closed_when_a_call_fails(self):
         ok = b"HTTP/1.1 101 S\r\n\r\n"
         for recv, sendall in ((TimeoutError, None), ([b"HTTP/1.1 101", TimeoutError], None), ([ok], BrokenPipeError)):

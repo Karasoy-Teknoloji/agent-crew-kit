@@ -240,7 +240,7 @@
    "needs": []
   },
   "local_ws": {
-   "version": "1.1.0",
+   "version": "1.1.1",
    "files": [
     "local_ws.py",
     "tests/test_core_local_ws.py"
