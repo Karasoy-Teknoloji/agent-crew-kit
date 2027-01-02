@@ -17,6 +17,7 @@ from unittest import mock
 PLUG = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 sys.path[:0] = [PLUG, os.path.join(PLUG, "bin"), os.path.join(PLUG, "tests")]
 from copy_install import copy_bin  # noqa: E402
+import cost  # noqa: E402
 import cost_core as CC  # noqa: E402
 import cost_efficiency as CE  # noqa: E402
 import cost_fx as FX  # noqa: E402
@@ -882,6 +883,104 @@ class SessionLayer(unittest.TestCase):
         found = r.stdout.splitlines()
         self.assertEqual({os.path.basename(p) for p in found}, {"run_state.py", "sessions.py", "session_run.py"}, r.stderr)
         self.assertEqual([p for p in found if not os.path.samefile(os.path.dirname(p), os.path.join(claude, "bin", "kit_core"))], [])
+
+
+class QuotaValues(unittest.TestCase):
+    """The file, its greatest age and the word of the plugin reach kit_core/quota_reading.py."""
+    NOW = 1_800_000_000
+
+    def test_the_quota_cells_come_from_pace_json_while_it_is_fresh(self):
+        text = lambda t: time.strftime("%Y-%m-%d %H:%M", time.localtime(t))
+        pace = {"week_used": 40.4, "week_resets_at": self.NOW + 86400, "updated": self.NOW, "p50": 90, "mode": "TIGHT", "runout_at": None}
+        with tempfile.TemporaryDirectory(prefix="quota-values-") as d, mock.patch.object(cost, "CLAUDE", d):
+            Path(d, "pace.json").write_text(json.dumps(pace), encoding="utf-8")
+            for now in (self.NOW, self.NOW + 48 * 3600 - 86401):
+                self.assertEqual((CS.quota_info(now), CS.pace_extra(now), CS.end_at_extra(now)),
+                                 ((40, self.NOW + 86400), (90, text(self.NOW + 86400), "TIGHT"), ("enough", text(self.NOW))))
+            pace["week_resets_at"] = self.NOW + 5 * 86400
+            Path(d, "pace.json").write_text(json.dumps(pace), encoding="utf-8")
+            self.assertEqual([CS.weekly_quota(self.NOW + 48 * 3600 + s) for s in (0, 1)], [40, None])
+            with mock.patch.object(CS.time, "time", lambda: self.NOW + 60):
+                self.assertEqual(CS.weekly_quota(), 40)
+            stale = self.NOW + 48 * 3600 + 1
+            self.assertEqual((CS.pace_extra(stale), CS.end_at_extra(stale)), ((None, None, None), (None, None)))
+
+
+class ShareValues(unittest.TestCase):
+    """The branch, limits, paths, messages and key names of the plugin reach kit_core/share_git.py and auto_share.py. The state files are on disk and the
+    status line looks at the times of two of them."""
+
+    def setUp(self):
+        d = tempfile.TemporaryDirectory(prefix="share-values-")
+        self.addCleanup(d.cleanup)
+        self.root = d.name
+        p = mock.patch.object(cost, "CLAUDE", self.root)
+        p.start()
+        self.addCleanup(p.stop)
+
+    def attempt(self, **record):
+        r = {"person": "Ali", "date": "2026-12-20", **RankingValues().record(), **record}
+        with mock.patch.object(CS, "prepare_clone"), mock.patch.object(CS, "read_people", return_value={"login": "Ali"}), mock.patch.object(CS, "apply_scope"), \
+                mock.patch.object(CS, "github_commits", return_value={}), mock.patch.object(CS, "last_times", return_value={}), \
+                mock.patch.object(CS.GIT, "publish", return_value=True) as publish:
+            return CS.one_attempt(self.root, "r", r, "2026-12-20"), publish
+
+    def test_what_is_published(self):
+        result, publish = self.attempt()
+        self.assertEqual((result, publish.call_args.args), ("pushed", (self.root, CS.REPORT_DIR, "chore(usage): Ali 2026-12-20", "Ali", "usage@claude-shared.invalid")))
+        self.assertIn(RankingValues.ROW, Path(self.root, *CS.REPORT_DIR.split("/"), "ali.md").read_text(encoding="utf-8"))
+
+    def test_a_history_that_cannot_be_read_is_not_written_over(self):
+        path = Path(self.root, *CS.REPORT_DIR.split("/"), "ali.md")
+        path.parent.mkdir(parents=True)
+        path.write_bytes(b"| 2026-12-19 | \xff |\n")
+        with self.assertRaisesRegex(RuntimeError, "no row written"):
+            self.attempt()
+        self.assertEqual(path.read_bytes(), b"| 2026-12-19 | \xff |\n")
+
+    def test_a_person_whose_history_cannot_be_read_is_named_in_the_log(self):
+        folder = Path(self.root, *CS.REPORT_DIR.split("/"))
+        folder.mkdir(parents=True)
+        folder.joinpath("ali.md").write_text(RankingValues.ROW + "\n", encoding="utf-8")
+        folder.joinpath("veli.md").write_bytes(b"| 2026-12-19 | \xff |\n")
+        with mock.patch.object(CS, "write_log") as log:
+            self.assertEqual(list(CS.read_files(self.root, ["Ali", "Veli", "New"])), ["Ali"])
+        self.assertEqual([c.args[0] for c in log.call_args_list], ["warning: the history of Veli cannot be read: left out of the ranking"])
+
+    def test_git_works_on_main_with_the_limits_and_the_log_of_the_plugin(self):
+        self.assertEqual((CS.GIT.branch, CS.GIT.timeout, CS.GIT.clone_timeout, CS.GIT.failed), ("main", 120, 300, CS.command_error))
+        with mock.patch.object(CS, "GIT_ENV", {"A": "b"}):
+            self.assertEqual(CS.GIT.environment(), {"A": "b"})
+        with self.assertRaisesRegex(RuntimeError, "^shared repo not configured"):
+            CS.prepare_clone(self.root, "")
+
+    def test_errors_that_another_attempt_cannot_repair(self):
+        for error, tries in (("'X' is not in people.json: no row written", 1), (CS.REMOTE_MISSING, 1), ("push: refused", 3)):
+            with mock.patch.object(CS, "one_attempt", side_effect=RuntimeError(error)) as attempt, mock.patch.object(CS.time, "sleep"):
+                self.assertEqual((CS._push({}, "2026-12-20"), attempt.call_count), ((None, error), tries))
+
+    def test_the_files_and_keys_of_the_automatic_share(self):
+        folder = Path(self.root, "cost")
+        self.assertTrue(CS.get_auto_lock(1000.0))
+        CS.write_auto_status({"pushed_quota": 40}, 5000.0, 2)
+        self.assertEqual(sorted(p.name for p in folder.iterdir()), ["share-following", "share-status.json", "share.lock"])
+        self.assertEqual(json.loads((folder / "share-status.json").read_text(encoding="utf-8")), {"pushed_quota": 40, "last_check": 5000.0})
+        self.assertEqual(int((folder / "share-following").stat().st_mtime), 12200)
+        at = (folder / "share.lock").stat().st_mtime
+        self.assertEqual([CS.get_auto_lock(at + s) for s in (1799, 1801)], [False, True])
+        CS.auto_lock_release()
+        self.assertFalse((folder / "share.lock").exists())
+        self.assertEqual([CS.auto_decision(q, CS.read_auto_status()) for q in (None, 40, 41)], ["skip", "no change", "push"])
+        self.assertEqual([CS.auto_required(CS.read_auto_status(), 5000 + x, 2) for x in (7199, 7200)], [False, True])
+        self.assertEqual(CS.auto_interval_hour(), 2.0)
+        Path(self.root, "pace-plan.json").write_text('{"share_interval_hour": 6}', encoding="utf-8")
+        self.assertEqual(CS.auto_interval_hour(), 6.0)
+
+    def test_state_that_cannot_be_written_is_a_log_line(self):
+        Path(self.root, "cost").write_text("a file, no folder", encoding="utf-8")
+        with mock.patch.object(CS, "write_log") as log:
+            CS.write_auto_status({}, 0, 1)
+        self.assertRegex(log.call_args.args[0], "^warning: share state not written: ")
 
 
 if __name__ == "__main__":

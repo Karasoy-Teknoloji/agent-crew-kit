@@ -13,6 +13,7 @@ variable or a default of a side.
 Values a side passes: every path, the length of a step in seconds (pace_math.TEN_MIN), the value of its override variable (None = not set), and
 the defaults and limits of the targets.
 """
+import errno
 import json
 import os
 import tempfile
@@ -79,16 +80,61 @@ def atomic_write_json(path, obj):
             pass
 
 
-def acquire_lock(path):
-    """Create the lock file: its path, or None while another run holds it. What a failed run does with its lock is the side's decision."""
+def _hold(fd):
+    """Lock the open file for this process until it is closed; OSError when another one has it."""
+    try:
+        import fcntl
+    except ImportError:   # Windows
+        import msvcrt
+        os.lseek(fd, 1 << 20, os.SEEK_SET)   # a byte behind the text, which stays readable
+        msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+        os.lseek(fd, 0, os.SEEK_SET)
+    else:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+
+def _take_over(path, old):
+    """Make the left-behind lock file this run's own, in place: nothing is deleted, so of two runs that saw the same old file one gets it and the other
+    finds it held or young. `old(mtime)`: is it still left behind. OSError when it is gone, held or cannot be written. In a folder without file locks
+    (some network drives) only the age counts."""
+    fd = os.open(path, os.O_RDWR)
+    try:
+        try:
+            _hold(fd)
+        except OSError as e:
+            if e.errno in (errno.EACCES, errno.EAGAIN):   # another run has it
+                raise
+            os.lseek(fd, 0, os.SEEK_SET)
+        if not old(os.fstat(fd).st_mtime):
+            return False
+        pid = str(os.getpid()).encode("ascii")
+        os.write(fd, pid)
+        os.ftruncate(fd, len(pid))
+        os.utime(path)
+        return os.fstat(fd).st_ino == os.stat(path).st_ino   # not when its run gave it back in this moment
+    finally:
+        os.close(fd)
+
+
+def acquire_lock(path, max_age=LOCK_MAX_AGE_S, now=None):
+    """Create the lock file: its path, or None while another run holds it; one older than `max_age` seconds is taken over. What a failed run does with
+    its lock is the side's decision."""
+    def old(mtime):
+        return (time.time() if now is None else now) - mtime > max_age
+
     def try_create():
         try:
             fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
-            os.write(fd, str(os.getpid()).encode("ascii", errors="ignore"))
-            os.close(fd)
-            return True
         except OSError:
             return False
+        try:
+            os.write(fd, str(os.getpid()).encode("ascii"))
+        except OSError:   # the disk is full: no run has this lock, so it must not stop the next ones
+            os.close(fd)
+            release_lock(path)
+            return False
+        os.close(fd)
+        return True
 
     try:
         os.makedirs(os.path.dirname(path), exist_ok=True)
@@ -98,17 +144,13 @@ def acquire_lock(path):
     if try_create():
         return path
     try:
-        age = time.time() - os.path.getmtime(path)
-    except OSError:
-        age = LOCK_MAX_AGE_S + 1
-    if age > LOCK_MAX_AGE_S:
-        try:
-            os.remove(path)
-        except OSError:
-            pass
-        if try_create():
-            return path
-    return None
+        if not old(os.path.getmtime(path)):
+            return None
+        return path if _take_over(path, old) else None
+    except FileNotFoundError:   # given back in this moment: nothing to take over
+        return path if try_create() else None
+    except OSError:   # another run takes it over in this moment, or it cannot be written
+        return None
 
 
 def release_lock(lock_path):

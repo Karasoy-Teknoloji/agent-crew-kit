@@ -67,6 +67,10 @@ COST_FILES = [
     ("../../tools/kit_core/cost_efficiency.py", "bin/kit_core/cost_efficiency.py", "both"),     # the rules of bin/cost_efficiency.py
     ("bin/cost_efficiency.py", "bin/cost_efficiency.py", "both"),     # imported by bin/cost_share.py
     ("../../tools/kit_core/ranking.py", "bin/kit_core/ranking.py", "both"),     # the rules of bin/cost_share.py
+    ("../../tools/kit_core/hidden.py", "bin/kit_core/hidden.py", "both"),     # how share_git.py starts git
+    ("../../tools/kit_core/share_git.py", "bin/kit_core/share_git.py", "both"),     # its work clone: fetch, commit, push; and the own commits
+    ("../../tools/kit_core/auto_share.py", "bin/kit_core/auto_share.py", "both"),     # when it may share by itself (imports pace_inputs.py)
+    ("../../tools/kit_core/quota_reading.py", "bin/kit_core/quota_reading.py", "both"),     # what it reads from pace.json (imports pace_inputs.py and ranking.py)
     ("bin/cost_share.py", "bin/cost_share.py", "both"),
     ("../../tools/runlog.py", "bin/runlog.py", "both"),     # the rolling run log of the scheduled job (a clone install finds it in tools/)
     ("../../tools/settings.py", "bin/settings.py", "both"),   # the one config-key reader of cost_share / cost_ratio / last_window

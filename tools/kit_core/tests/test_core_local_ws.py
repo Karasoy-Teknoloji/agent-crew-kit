@@ -3,6 +3,7 @@ Run: python3 -I -m unittest discover -s tools/kit_core/tests -p 'test_core_local
 import asyncio
 import base64
 import os
+import socket
 import sys
 import threading
 import unittest
@@ -190,12 +191,87 @@ class Pair(unittest.TestCase):
                     for _ in range(9):
                         c.recv()
                 self.assertEqual(c.s.recv.call_count, 3)
-                self.assertEqual([x.args[0] for x in c.s.settimeout.call_args_list], [5, 3, 1, 5], "what is left each time, then the limit again")
+                waits = [5, 3, 1, 5] if kind == ws.TEXT else [5, 3, 3, 1, 1, 5]   # a ping: one wait for it, one for its pong
+                self.assertEqual([x.args[0] for x in c.s.settimeout.call_args_list], waits, "what is left each time, then the limit again")
                 self.assertIsNone(c.end)
         c.s.gettimeout.return_value = None
         c.s.recv.side_effect = [ws.frame(b"late")]
         with c.one_limit():
             self.assertEqual(c.recv(), "late", "without a limit there is no end")
+
+    def test_what_is_sent_counts_in_the_limit_too(self):
+        clock, c = [100.0], ws.Client.__new__(ws.Client)
+        c.s, c.buffer = mock.Mock(gettimeout=lambda: 5), b""
+        c.s.sendall.side_effect = lambda data: clock.__setitem__(0, clock[0] + 3)
+        with mock.patch.object(ws.time, "monotonic", lambda: clock[0]):
+            with self.assertRaises(TimeoutError), c.one_limit():
+                for _ in range(9):
+                    c.send("x")
+            self.assertEqual((c.s.sendall.call_count, [x.args[0] for x in c.s.settimeout.call_args_list]), (2, [5, 2, 5]))
+            c.s.settimeout.reset_mock()
+            c.send("x")
+            c.s.settimeout.assert_not_called()
+
+    def test_nothing_is_sent_to_another_process_than_the_named_one(self):
+        here, s = [7], mock.Mock(recv=mock.Mock(return_value=b"HTTP/1.1 101 S\r\n\r\n"))
+
+        def connect(*a, **k):
+            here[0] = after
+            return s
+        with mock.patch.object(ws.socket, "create_connection", connect), mock.patch.object(ws.local_process, "listener_pid", side_effect=lambda port: here[0]) as asked:
+            for after in (8, 0):
+                s.reset_mock()
+                with self.assertRaises(ConnectionRefusedError):
+                    ws.Client(5, "/", {"X-Key": "k"}, 7, owner=7)
+                s.sendall.assert_not_called()
+                s.close.assert_called_once_with()
+            for after in (7, None):
+                s.reset_mock()
+                ws.Client(5, "/", {"X-Key": "k"}, 7, owner=7)
+                self.assertIn(b"X-Key: k", s.sendall.call_args.args[0])
+                s.close.assert_not_called()
+            asked.assert_called_with(5)
+            asked.reset_mock()
+            ws.Client(5, "/", {}, 7)
+            asked.assert_not_called()
+
+    def test_a_real_listener_that_is_not_the_named_process_gets_no_byte(self):
+        with socket.create_server(("127.0.0.1", 0)) as server:
+            port = server.getsockname()[1]
+            if ws.local_process.listener_pid(port) is None:
+                self.skipTest("this system cannot tell who listens")
+            self.assertEqual(ws.local_process.listener_pid(port), os.getpid())
+            with self.assertRaises(ConnectionRefusedError):
+                ws.Client(port, "/", {"X-Key": "k"}, 5, owner=os.getpid() + 1)
+            peer, _ = server.accept()
+            with peer:
+                peer.settimeout(5)
+                self.assertEqual(peer.recv(100), b"")
+
+    def test_a_limit_inside_another_one_leaves_the_outer_end(self):
+        clock, limit, c = [100.0], [5], ws.Client.__new__(ws.Client)
+        c.s, c.buffer = mock.Mock(gettimeout=lambda: limit[0], settimeout=lambda v: limit.__setitem__(0, v)), b""
+
+        def recv(n):
+            clock[0] += 2
+            return ws.frame(b"x")
+        c.s.recv.side_effect = recv
+        with mock.patch.object(ws.time, "monotonic", lambda: clock[0]):
+            with self.assertRaises(TimeoutError), c.one_limit():
+                for _ in range(9):
+                    with c.one_limit():
+                        self.assertEqual(c.end, 105, "the outer end is the earlier one")
+                        c.recv()
+                    self.assertEqual(c.end, 105)
+            self.assertEqual((c.s.recv.call_count, c.end, limit[0]), (3, None, 5))
+            with c.one_limit():
+                c.s.settimeout(1)
+                with c.one_limit():
+                    self.assertEqual(c.end, clock[0] + 1, "the inner end is the earlier one")
+                self.assertEqual(c.end, clock[0] + 5)
+            limit[0] = None
+            with c.one_limit(), c.one_limit():
+                self.assertIsNone(c.end)
 
     def test_the_socket_is_closed_when_a_call_fails(self):
         ok = b"HTTP/1.1 101 S\r\n\r\n"

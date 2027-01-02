@@ -54,7 +54,7 @@ class Service(unittest.TestCase):
 
     def test_a_port_of_another_process_is_no_answer(self):
         self.write({"port": "4711", "token": "t", "pid": 7})
-        for listener, answer in ((7, (4711, "t")), (None, (4711, "t")), (8, None), (0, None)):
+        for listener, answer in ((7, (4711, "t", 7)), (None, (4711, "t", 7)), (8, None), (0, None)):
             self.starts.clear()
             self.sockets.clear()
             with mock.patch.object(cdp.local_process, "listener_pid", return_value=listener) as asked:
@@ -90,10 +90,13 @@ class Service(unittest.TestCase):
 
 class Wire:
     def __init__(self, *answers):
-        self.answers, self.sent, self.closed, self.limits = list(answers), [], 0, []
+        self.answers, self.sent, self.closed, self.limits, self.slow = list(answers), [], 0, [], False
 
     def send(self, text):
         self.sent.append(json.loads(text))
+        self.limits.append("sent")
+        if self.slow:
+            raise socket.timeout("timed out")
 
     @contextlib.contextmanager
     def one_limit(self):
@@ -122,7 +125,7 @@ class Commands(unittest.TestCase):
         self.assertEqual(w.sent, [{"id": 1, "method": "Target.createTarget", "params": {"url": "about:blank", "method": "GET"}},
                                   {"id": 2, "method": "Browser.getVersion", "params": {}}])
         self.assertEqual((c.i, w.answers, w.closed), (2, [], 0))
-        self.assertEqual(w.limits, [5, 2, 2, 0], "one limit for each call")
+        self.assertEqual(w.limits, [5, "sent", 2, 2, "sent", 0], "one limit for each call, the command is sent inside it")
         c.close()
         self.assertEqual(w.closed, 1)
 
@@ -137,6 +140,10 @@ class Commands(unittest.TestCase):
         for kind, silent, failed in ((Mine, KeyError, KeyError), (cdp.Client, TimeoutError, RuntimeError)):
             with self.assertRaisesRegex(silent, "silent|did not answer in time$"):
                 kind(Wire(socket.timeout("timed out"))).call("A.b")
+            w = Wire()
+            w.slow = True
+            with self.assertRaisesRegex(silent, "silent|did not answer in time$"):
+                kind(w).call("A.b")
             with self.assertRaisesRegex(failed, "no such tab"):
                 kind(Wire({"id": 1, "error": {"message": "no such tab"}})).call("A.b")
             with self.assertRaisesRegex(failed, r"\?"):

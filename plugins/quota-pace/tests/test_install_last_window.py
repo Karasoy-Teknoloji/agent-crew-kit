@@ -134,7 +134,11 @@ class Setup(unittest.TestCase):
         r = self.install("--last-window", "--person", "No Such Person")
         self.assertEqual(r.returncode, 2)
         self.assertIn("is not in the people.json list", r.stdout)
-        r = self.install("--last-window", "--person", "Emre", remote=self.bos)
+        r = self.install("--last-window", "--person", "Emre", remote=self.bos)     # the clone of the first call is one of the other repo
+        self.assertEqual(r.returncode, 2, r.stdout)
+        self.assertIn("is not a clone of the repo to share with", r.stdout)
+        git("clone", "-q", self.bos, os.path.join(self.home, ".cache", "claude-shared-last-window"))
+        r = self.install("--last-window", "--person", "Emre")
         self.assertEqual(r.returncode, 3, r.stdout)
         r = self.install("--last-window", "--free", "--person", "Emre")
         self.assertEqual(r.returncode, 2)
