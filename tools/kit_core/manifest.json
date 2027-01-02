@@ -269,7 +269,7 @@
    "needs": []
   },
   "ws_entry": {
-   "version": "1.0.2",
+   "version": "1.0.3",
    "files": [
     "ws_entry.py",
     "tests/test_core_ws_entry.py"
