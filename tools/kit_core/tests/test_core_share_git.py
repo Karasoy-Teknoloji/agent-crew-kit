@@ -5,6 +5,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -164,6 +165,46 @@ class Share(Folder):
         self.assertEqual(Path(t.read(self.clone, "rev-parse", "--show-toplevel")).resolve(), Path(self.clone).resolve())
         self.assertEqual((git(other, "rev-parse", "HEAD"), git(other, "status", "--porcelain"), self.failed), (*before, []))
         self.assertEqual(git(self.remote, "show", "--name-only", "--format=", "main"), "r/b.md")
+
+    def test_a_clone_of_another_repo_is_not_touched(self):
+        other = self.path("other.git")
+        git(self.d, "clone", "-q", "--bare", self.remote, other)
+        t = self.tool()
+        t.prepare(self.clone, other)
+        SG.write_text(os.path.join(self.clone, "r", "a.md"), "unsaved work\n")
+        lock = os.path.join(self.clone, ".git", "index.lock")
+        for change in (lambda: None, lambda: (Path(lock).touch(), os.utime(lock, (1, 1))), lambda: git(self.clone, "config", "--unset", "remote.origin.url")):
+            change()
+            left = os.path.exists(lock)
+            with self.assertRaisesRegex(RuntimeError, "is not a clone of the repo to share with.*nothing in it was changed. Move it away") as e:
+                t.prepare(self.clone, self.remote)
+            self.assertNotIn(other, str(e.exception))
+            self.assertEqual((SG.read_text(os.path.join(self.clone, "r", "a.md")), os.path.exists(lock)), ("unsaved work\n", left))
+        self.assertEqual(self.failed, [])
+
+    def test_the_addresses_of_one_repo(self):
+        same = ["https://Host.example.com/Team/x.git", "https://host.example.com/team/x", "https://me:secret@host.example.com/team/x/", "ssh://git@host.example.com:22/team/x.git",
+                "git@host.example.com:team/x.git", "host.example.com:team/x"]
+        self.assertEqual({SG._repo(a) for a in same}, {"host.example.com/team/x"})
+        for a in ("https://host.example.com/team/y", "https://host.example.com/other/x", "https://other.example/team/x", "git@host.example.com:team/x2", self.path("x")):
+            self.assertNotEqual(SG._repo(a), "host.example.com/team/x", a)
+        here = {SG._repo(a) for a in (self.remote, self.remote + os.sep, self.path("seed", "..", "remote.git"), Path(self.remote).resolve().as_uri())}
+        self.assertEqual(len(here), 1, here)
+
+    def test_the_index_lock_of_a_killed_git_goes_when_no_git_can_hold_it_any_more(self):
+        t = self.tool(timeout=50, clone_timeout=70)
+        t.prepare(self.clone, self.remote)
+        lock = os.path.join(self.clone, ".git", "index.lock")
+        Path(lock).touch()
+        os.utime(lock, (time.time() - 60,) * 2)
+        with self.assertRaisesRegex(RuntimeError, "index.lock"):
+            t.prepare(self.clone, self.remote)
+        self.assertTrue(os.path.exists(lock), "a git call may last longer than that")
+        os.utime(lock, (time.time() - 80,) * 2)
+        t.prepare(self.clone, self.remote)
+        SG.write_text(os.path.join(self.clone, "r", "b.md"), "x\n")
+        self.assertTrue(t.publish(self.clone, "r", "m", "N", "n@example.invalid"))
+        self.assertFalse(os.path.exists(lock))
 
     def test_only_the_folder_is_published_and_nothing_new_is_no_commit(self):
         t = self.tool()

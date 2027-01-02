@@ -40,6 +40,15 @@ def quiet_environment():
     return {**os.environ, "GIT_TERMINAL_PROMPT": "0", "GCM_INTERACTIVE": "never", "LC_ALL": "C"}
 
 
+def _repo(address):
+    """What is the same in all addresses of one repo: no protocol, sign-in, port, capitals, ".git" or last slash; of a local one the real path."""
+    address = re.sub(r"(\.git)?/*$", "", address.strip().replace("\\", "/"))
+    m = re.match(r"(?:\w[\w+.-]+://(?:[^@/]*@)?([^/:]+)(?::\d+)?/|(?:[^@/]*@)?([^/:]{2,}):)(.*)", address)   # {2,}: C:/x is a local path
+    if m and not address.startswith("file:"):
+        return ((m[1] or m[2]) + "/" + m[3].strip("/")).lower()
+    return os.path.normcase(os.path.realpath(re.sub(r"^file://(?:/(?=[A-Za-z]:))?", "", address)))
+
+
 def _short(text):
     return text.replace("\n", " ")[:200]
 
@@ -195,7 +204,7 @@ class Git:
 
     def prepare(self, clone, remote):
         """The job's clone, made when it is missing and set to the remote branch. What was changed in it is gone, also what a run that was stopped
-        between writing and committing left there. RuntimeError."""
+        between writing and committing left there. A folder that is the clone of another repo is left as it is. RuntimeError."""
         branch, origin = self.branch, "origin/" + self.branch
         if not os.path.isdir(os.path.join(clone, ".git")):
             os.makedirs(os.path.dirname(clone), exist_ok=True)
@@ -205,11 +214,26 @@ class Git:
             if r.returncode != 0:
                 self.failed("git clone", r.returncode, r.stderr or r.stdout)
                 raise RuntimeError("clone: " + _short((r.stderr or r.stdout).strip()))
+        rc, address = self.run(clone, "config", "--get", "remote.origin.url")
+        if rc != 0 or _repo(address) != _repo(remote):   # the addresses are not named: one can hold a password
+            raise RuntimeError("clone: %s is not a clone of the repo to share with (its origin is another one or cannot be read); nothing in it was changed. "
+                               "Move it away or correct the address of the repo." % clone)
+        self._free_index(clone)
         for args in (("fetch", "--quiet", "origin", branch), ("checkout", "--quiet", "--force", "-B", branch, origin),
                      ("reset", "--quiet", "--hard", origin), ("clean", "-fdq")):
             rc, out = self.run(clone, *args)
             if rc != 0:
                 raise RuntimeError("git %s: %s" % (args[0], _short(out)))
+
+    def _free_index(self, clone):
+        """Delete the index.lock that a git killed in the middle left: only the job works in this clone, and no git call of it lasts as long as that
+        file is old. A younger one stays, git then says what is wrong."""
+        lock = os.path.join(clone, ".git", "index.lock")
+        try:
+            if time.time() - os.path.getmtime(lock) > max(self.timeout, self.clone_timeout):
+                os.remove(lock)
+        except OSError:
+            pass   # there is none, or it cannot be deleted
 
     def publish(self, clone, folder, message, name, address):
         """Commit what changed in `folder` of the clone and push it: True, or False when nothing changed there. Without a git identity on this
