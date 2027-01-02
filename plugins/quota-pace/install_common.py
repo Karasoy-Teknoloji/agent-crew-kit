@@ -731,14 +731,9 @@ TASK = "cost-daily"   # Windows Task Scheduler task name (the systemd unit is na
 # the names of this installer in the texts of install_job that register a task
 TASK_NAMES = install_job.TaskNames("INSTALL_HIDDEN_PS1", "tools/hidden.ps1: the one hidden-task registration (read as text: works under any execution policy)",
                                    "Register-HiddenTask", "Name", "Description", "INSTALL_TASK_NAME", "INSTALL_TASK_EXE", "INSTALL_TASK_ON", "INSTALL_TASK_SCRIPT")
-TASK_RECORD_PS = r"""
-$ErrorActionPreference = 'Stop'
-. ([scriptblock]::Create((Get-Content -Raw -LiteralPath $env:INSTALL_HIDDEN_PS1)))   # tools/hidden.ps1: the one hidden-task registration (read as text: works under any execution policy)
-$t = New-ScheduledTaskTrigger -Once -At ((Get-Date).Date.AddMinutes(23)) -RepetitionInterval (New-TimeSpan -Hours 2) -RepetitionDuration (New-TimeSpan -Days 3650)
-$s = New-ScheduledTaskSettingsSet -StartWhenAvailable -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -MultipleInstances IgnoreNew -ExecutionTimeLimit (New-TimeSpan -Hours 2)
-$s.Priority = 8
-Register-HiddenTask -Name $env:INSTALL_TASK_NAME -Exe $env:INSTALL_TASK_EXE -Argument ($env:INSTALL_TASK_ON + ' "' + $env:INSTALL_TASK_SCRIPT + '" --save' + $env:INSTALL_TASK_EXTRA) -Trigger $t -Settings $s -Description 'Claude Code cost record, every 2 hours (quota-pace, cost --save [--share]; commits only on a change)'
-"""
+TASK_RECORD_PS = install_job.task_text(
+    TASK_NAMES, install_job.every("-Hours 2", "((Get-Date).Date.AddMinutes(23))"), "-Hours 2",
+    "Claude Code cost record, every 2 hours (quota-pace, cost --save [--share]; commits only on a change)", " --save", "INSTALL_TASK_EXTRA", "8")
 LOST_TASK_RECORD_PS = install_job.task_text(
     TASK_NAMES, "-Daily -At '17:30'", "-Hours 1",
     "Lost work: pushes your own unpushed branches, cleans worktrees and local branches that lose nothing (lost_work.py --push-unpushed --clean-lossless; never main/master/test/dev, never force)")
@@ -788,6 +783,7 @@ def delete_file(p, tag):
 
 
 AWAY_UNIT = "  HOME is not the real home folder: systemctl not run. In a real install: "
+AWAY_AGENT = "  HOME is not the real home folder: launchctl not run. In a real install: "
 
 
 def job_host(a, home, tag):
@@ -963,38 +959,23 @@ def launchctl(args, quiet=False):
     return install_steps.launchctl(args, hidden.run, say, WORDS, quiet)
 
 
-def macos_task(a, python, claude, script, home, tag):
+def macos_task(a, python, claude, script, host):
     """The macOS daily job: a launchd user agent. Written under any HOME; launchctl is only called for the real home."""
-    real_ = install_steps.is_real_home(home, real_home())
-    live = real_ and not a.whatif
-    plist = home / "Library" / "LaunchAgents" / f"{LAUNCHD_LABEL}.plist"
-    domain = f"gui/{os.getuid()}"
     if a.remove:
-        if live and plist.exists():
-            launchctl(["bootout", f"{domain}/{LAUNCHD_LABEL}"], quiet=True)
-        delete_file(plist, tag)
-        say(f"{tag}The recorded history is kept: {posix(claude / 'cost')} (delete it yourself if you want it gone)")
+        install_job.remove_agent(host, LAUNCHD_LABEL)
         return True
     env = {k: os.environ[k] for k in ("CLAUDE_CONFIG_DIR", "COST_TZ", "COST_PRICES") if os.environ.get(k)}
     if not a.share:
-        old_sharing_warning(plist)
-    generate_write(plist, generate_plist(python, script, claude, a.share, env), tag)
-    if a.whatif:
-        return True
-    if not live:
-        say("  HOME is not the real home folder: launchctl not run. In a real install: "
-            f"launchctl bootout {domain}/{LAUNCHD_LABEL}; launchctl bootstrap {domain} {posix(plist)}")
-        return True
-    # idempotent: drop a loaded copy first (not loaded is normal), then load the current file
-    launchctl(["bootout", f"{domain}/{LAUNCHD_LABEL}"], quiet=True)
-    return launchctl(["bootstrap", domain, str(plist)])
+        old_sharing_warning(install_job.agent_file(host, LAUNCHD_LABEL))
+    return install_job.install_agent(host, LAUNCHD_LABEL, generate_plist(python, script, claude, a.share, env),
+                                     f"{AWAY_AGENT}launchctl bootout {install_job.agent_domain()}/{LAUNCHD_LABEL}; ",
+                                     lambda changed: install_job.reload_agent(host, LAUNCHD_LABEL))
 
 
 def cost_extra(a, python, claude, tag, script):
     """Wrapper command + (Linux/systemd) user timer for the daily record, or their removal. Returns False on a failure.
     `script` is the cost.py they run: the copy in ~/.claude/bin, or the clone's one with --direct."""
     home = Path.home()
-    ok = True
     if a.windows:
         wrapper = claude / "bin" / "cost.cmd"   # in ~/.claude/bin in both modes: statusline.ps1 reads the python path from it
         target = f'"{posix(script)}"' if a.direct else '"%~dp0cost.py"'
@@ -1009,80 +990,57 @@ def cost_extra(a, python, claude, tag, script):
     else:
         generate_write(wrapper, body, tag, executable=True)
 
+    host = job_host(a, home, tag)
     if a.windows:
-        # per-user task, runs without any window (headless conhost, see tools/hidden.ps1), no admin rights; only for the account's REAL profile
-        # (a scratch HOME never touches the real Task Scheduler, same rule as the systemd branch)
-        real_ = install_steps.is_real_home(home, real_home())
-        exe = str(python)   # tools/hidden.ps1 (New-HiddenAction) wraps it in a headless conhost
-        wscript = str(script).replace("/", "\\")
-        shell = a.shell or "powershell"
-        if a.remove:
-            if not real_:
-                say(f"{tag}HOME is not the real profile folder: task scheduler task '{TASK}' left alone.")
-            elif a.whatif:
-                say(f"{tag}task scheduler: task '{TASK}' is deleted if it exists")
-            else:
-                ok &= run_cmd_task(shell, TASK_DELETE_PS, exe, wscript)
-                say(f"  task scheduler: task '{TASK}' absent/deleted")
-            say(f"{tag}The recorded history is kept: {posix(claude / 'cost')} (delete it yourself if you want it gone)")
-            return ok
-        if not real_:
-            say(f"{tag}HOME is not the real profile folder: task scheduler not run (in a real install task '{TASK}' records every 2 hours at :23).")
-        elif a.whatif:
-            say(f"{tag}task scheduler: '{TASK}' (user task, every 2 hours at :23, low priority, no admin rights needed): {exe} -I {wscript} --save{' --share' if a.share else ''}")
-        else:
-            if not a.share and task_shares(shell):
-                say("WARNING: the previous install's runlog job was sharing; without --share it now only records. "
-                    "To stay in the ranking, run the install again with --share.")
-            if run_cmd_task(shell, TASK_RECORD_PS, exe, wscript, share=a.share):
-                say(f"  [OK] task scheduler: '{TASK}' (every 2 hours at :23, at startup when the computer was off, low priority"
-                    f"{', --save --share' if a.share else ''})")
-            else:
-                ok = False
-        return ok
-    if macos():
-        return ok & macos_task(a, python, claude, script, home, tag)
-    if not (sys.platform.startswith("linux") and shutil.which("systemctl")):
+        ok = cost_task(a, host, python, script)
+    elif macos():
+        ok = macos_task(a, python, claude, script, host)
+    elif install_job.has_systemd():
+        ok = cost_timer(a, host, python, claude, script)
+    else:
         if not a.remove:
             # no timer on Linux without systemd: the status-line background refresh (cost --refresh-status, at most every
             # 5 minutes while Claude Code is in use) writes the same daily and hourly records, so nothing else is needed
             say(f"{tag}no timer (Linux without systemd): the status line's background refresh writes the runlog record "
                 f"(at most every 5 minutes while Claude Code is in use). Optional crontab line: 23 */2 * * * \"{python}\" \"{posix(script)}\" --save{' --share' if a.share else ''}")
-        return ok
-
-    real_ = install_steps.is_real_home(home, real_home())
-    udir = install_steps.unit_folder(home, real_)
-    svc, tmr = udir / f"{UNIT}.service", udir / f"{UNIT}.timer"
-    live = real_ and not a.whatif
+        return True
     if a.remove:
-        if live and (svc.exists() or tmr.exists()):
-            systemctl(["disable", "--now", f"{UNIT}.timer"])
-        delete_file(svc, tag)
-        delete_file(tmr, tag)
-        if live:
-            systemctl(["daemon-reload"])
         say(f"{tag}The recorded history is kept: {posix(claude / 'cost')} (delete it yourself if you want it gone)")
-        return ok
-    old_a = clean_old_dropin(udir / f"{UNIT}.service.d", claude, home, tag)
-    old_b = clean_old_scheduler_dropin(udir / f"{UNIT}.timer.d", tag)
-    if (old_a or old_b) and live:
+    return ok
+
+
+def cost_task(a, host, python, script):
+    """The record as a Windows task, or its removal."""
+    wscript, share = str(script).replace("/", "\\"), " --share" if a.share else ""
+    if a.remove:
+        return set_job_task(a, host, TASK, python, script, False, "", f"task '{TASK}' is deleted if it exists", f"task '{TASK}' absent/deleted",
+                            f"HOME is not the real profile folder: task scheduler task '{TASK}' left alone.")
+    if host.live and not a.share and task_shares(a.shell or "powershell"):
+        say("WARNING: the previous install's runlog job was sharing; without --share it now only records. "
+            "To stay in the ranking, run the install again with --share.")
+    return set_job_task(a, host, TASK, python, script, True, TASK_RECORD_PS,
+                        f"'{TASK}' (user task, every 2 hours at :23, low priority, no admin rights needed): {python} -I {wscript} --save{share}",
+                        f"'{TASK}' (every 2 hours at :23, at startup when the computer was off, low priority{', --save --share' if a.share else ''})",
+                        f"HOME is not the real profile folder: task scheduler not run (in a real install task '{TASK}' records every 2 hours at :23).", share=a.share)
+
+
+def cost_timer(a, host, python, claude, script):
+    """The record as a systemd user timer, or its removal."""
+    svc, tmr = unit_files(host, UNIT)
+    if a.remove:
+        install_job.remove_units(host, (svc, tmr), [["disable", "--now", tmr.name]], reload="always")
+        return True
+    old_a = clean_old_dropin(svc.with_name(svc.name + ".d"), claude, host.home, host.tag)
+    old_b = clean_old_scheduler_dropin(tmr.with_name(tmr.name + ".d"), host.tag)
+    if (old_a or old_b) and host.live:
         systemctl(["daemon-reload"])
     env = "".join(f'Environment="{k}={os.environ[k]}"\n' for k in ("CLAUDE_CONFIG_DIR", "COST_TZ", "COST_PRICES") if os.environ.get(k))
     tpl = (SRC / "systemd" / f"{UNIT}.service.in").read_text(encoding="utf-8")
     svc_text = tpl.replace("@EXEC@", f"{unit_q(python)} {unit_q(posix(script))}").replace("@ENV@", env).replace("@PAYLAS@", " --share" if a.share else "")
     if not a.share:
         old_sharing_warning(svc)
-    generate_write(svc, svc_text, tag)
-    generate_write(tmr, (SRC / "systemd" / f"{UNIT}.timer").read_text(encoding="utf-8"), tag)
-    if a.whatif:
-        return ok
-    if live:
-        ok &= systemctl(["daemon-reload"])
-        ok &= systemctl(["enable", "--now", f"{UNIT}.timer"])
-    else:
-        say("  HOME is not the real home folder: systemctl not run. In a real install: "
-            f"systemctl --user daemon-reload && systemctl --user enable --now {UNIT}.timer")
-    return ok
+    install_job.write_units(host, {svc: svc_text, tmr: (SRC / "systemd" / tmr.name).read_text(encoding="utf-8")})
+    return install_job.start_units(host, tmr.name, AWAY_UNIT)
 
 # ---------------------------------------------------------------- "last window" (install.sh --last-window)
 SP_TASK_RECORD_PS = r"""
